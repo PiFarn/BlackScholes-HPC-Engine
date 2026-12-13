@@ -30,15 +30,18 @@ PYBIND11_MODULE(bs_hpc, m) {
 
     // 1. Exposition d'une structure de paramètres d'option
     py::class_<OptionParams>(m, "OptionParams")
-        .def(py::init<double, double, double, double, double, bool>(),
+        .def(py::init<double, double, double, double, double, bool, bool>(),
              py::arg("spot"), py::arg("strike"), py::arg("rate"),
-             py::arg("volatility"), py::arg("maturity"), py::arg("is_call") = true)
+             py::arg("volatility"), py::arg("maturity"),
+             py::arg("is_call") = true, py::arg("is_american") = false)
         .def_readwrite("spot", &OptionParams::spot)
         .def_readwrite("strike", &OptionParams::strike)
         .def_readwrite("rate", &OptionParams::rate)
         .def_readwrite("volatility", &OptionParams::volatility)
         .def_readwrite("maturity", &OptionParams::maturity)
-        .def_readwrite("is_call", &OptionParams::is_call);
+        .def_readwrite("is_call", &OptionParams::is_call)
+        .def_readwrite("is_american", &OptionParams::is_american);
+
 
     // 2. Exposition du solveur EDP (Crank-Nicolson)
     m.def("price_pde_crank_nicolson",
@@ -70,4 +73,29 @@ PYBIND11_MODULE(bs_hpc, m) {
         py::arg("params"), py::arg("num_paths") = 1000000, py::arg("num_threads") = 4,
         "Simule des trajectoires Monte-Carlo (variables antithetiques) et renvoie (prix, erreur_std)."
     );
+        // Exposition de la structure GreeksResult
+    py::class_<GreeksResult>(m, "GreeksResult")
+        .def_readonly("price", &GreeksResult::price)
+        .def_readonly("delta", &GreeksResult::delta)
+        .def_readonly("gamma", &GreeksResult::gamma)
+        .def_readonly("vega", &GreeksResult::vega);
+
+    // Grecques via EDP Crank-Nicolson
+    m.def("greeks_pde",
+        [](const OptionParams& params, size_t space_steps, size_t time_steps) {
+            py::gil_scoped_release release;
+            return compute_greeks_pde(params, space_steps, time_steps);
+        },
+        py::arg("params"), py::arg("space_steps") = 2000, py::arg("time_steps") = 500
+    );
+
+    // Grecques via Monte-Carlo (Common Random Numbers)
+    m.def("greeks_mc",
+        [](const OptionParams& params, size_t num_paths, unsigned int num_threads, uint64_t seed) {
+            py::gil_scoped_release release;
+            return compute_greeks_mc(params, num_paths, num_threads, seed);
+        },
+        py::arg("params"), py::arg("num_paths") = 2000000, py::arg("num_threads") = 8, py::arg("seed") = 42
+    );
+
 }

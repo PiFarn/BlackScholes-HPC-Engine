@@ -113,3 +113,40 @@ MCResult run_monte_carlo_parallel(
 
     return MCResult{price, std_error};
 }
+
+GreeksResult compute_greeks_mc(
+    const OptionParams& params,
+    std::size_t num_paths,
+    unsigned int num_threads,
+    std::uint64_t base_seed
+) {
+    // Prix central
+    const double price = run_monte_carlo_parallel(params, num_paths, num_threads, base_seed).price;
+
+    // Bump relatif de 0.5% sur le Spot pour stabiliser l'estimateur du Gamma
+    const double ds = 0.005 * params.spot;
+    OptionParams spot_up = params;
+    spot_up.spot += ds;
+    OptionParams spot_down = params;
+    spot_down.spot -= ds;
+
+    // IMPÉRATIF : réutilisation de la même base_seed (Common Random Numbers)
+    const double p_up   = run_monte_carlo_parallel(spot_up, num_paths, num_threads, base_seed).price;
+    const double p_down = run_monte_carlo_parallel(spot_down, num_paths, num_threads, base_seed).price;
+
+    const double delta = (p_up - p_down) / (2.0 * ds);
+    const double gamma = (p_up - 2.0 * price + p_down) / (ds * ds);
+
+    // Bump de volatilité (0.1% = 0.001) avec la même base_seed
+    const double d_sigma = 0.001;
+    OptionParams vol_up = params;
+    vol_up.volatility += d_sigma;
+    OptionParams vol_down = params;
+    vol_down.volatility = std::max(1e-5, params.volatility - d_sigma);
+
+    const double pv_up   = run_monte_carlo_parallel(vol_up, num_paths, num_threads, base_seed).price;
+    const double pv_down = run_monte_carlo_parallel(vol_down, num_paths, num_threads, base_seed).price;
+    const double vega = (pv_up - pv_down) / (vol_up.volatility - vol_down.volatility);
+
+    return GreeksResult{price, delta, gamma, vega};
+}

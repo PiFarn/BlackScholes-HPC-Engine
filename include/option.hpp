@@ -9,12 +9,19 @@ struct OptionParams {
     double volatility;
     double maturity;
     bool is_call = true;
+    bool is_american = false;
 
-    // Calcul du payoff à maturité (inline pour la performance dans les boucles critiques)
     [[nodiscard]] inline double payoff(double spot_price) const noexcept {
         if (is_call) {
             return std::max(spot_price - strike, 0.0);
         }
         return std::max(strike - spot_price, 0.0);
     }
+};
+
+struct GreeksResult {
+    double price;
+    double delta;
+    double gamma;
+    double vega;
 };

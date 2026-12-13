@@ -34,3 +34,13 @@ void solve_tridiagonal_thomas(
     std::span<const double> upper,
     std::span<double> rhs
 );
+
+/**
+ * Calcule le prix et les Grecques (Delta, Gamma, Vega) par EDP Crank-Nicolson.
+ * Delta et Gamma sont extraits en O(1) depuis la grille spatiale ; Vega par différence centrée.
+ */
+[[nodiscard]] GreeksResult compute_greeks_pde(
+    const OptionParams& params,
+    std::size_t space_steps,
+    std::size_t time_steps
+);

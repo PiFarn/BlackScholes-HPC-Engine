@@ -25,3 +25,14 @@ struct MCResult {
     unsigned int num_threads = 4,
     std::uint64_t base_seed = 42
 );
+
+/**
+ * Calcule le prix et les Grecques par Monte-Carlo en utilisant la méthode des
+ * nombres aléatoires communs (Common Random Numbers - CRN) pour éliminer la variance de bump.
+ */
+[[nodiscard]] GreeksResult compute_greeks_mc(
+    const OptionParams& params,
+    std::size_t num_paths,
+    unsigned int num_threads = 4,
+    std::uint64_t base_seed = 42
+);

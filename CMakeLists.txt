@@ -1,12 +1,10 @@
 cmake_minimum_required(VERSION 3.18)
 project(BlackScholesHPC VERSION 1.0.0 LANGUAGES CXX)
 
-# Exiger C++20
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Optimisations agressives en mode Release (indispensable en HPC / Quant)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -15,9 +13,14 @@ if(MSVC)
     add_compile_options(/O2 /arch:AVX2 /W4)
 else()
     add_compile_options(-O3 -march=native -Wall -Wextra -Wpedantic)
+    # Active le LTO parallèle sous GCC/Clang pour accélérer le link et éviter le warning lto-wrapper
+    add_link_options(-flto=auto)
 endif()
 
-# Récupération automatique de pybind11
+# Désactive le LTO automatique de pybind11 (géré proprement par -flto=auto ci-dessus)
+set(PYBIND11_LTO_CXX_FLAGS "" CACHE STRING "" FORCE)
+set(PYBIND11_LTO_LINKER_FLAGS "" CACHE STRING "" FORCE)
+
 include(FetchContent)
 FetchContent_Declare(
     pybind11
@@ -26,16 +29,13 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(pybind11)
 
-# Inclusion des headers
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-# Création du module Python compilé
-pybind11_add_module(bs_hpc
+pybind11_add_module(bs_hpc NO_EXTRAS
     src/pde_solver.cpp
     src/mc_engine.cpp
     src/bindings.cpp
 )
 
-# Lien avec les threads système (nécessaire sous Linux pour std::async / std::thread)
 find_package(Threads REQUIRED)
 target_link_libraries(bs_hpc PRIVATE Threads::Threads)
