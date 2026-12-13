@@ -20,6 +20,9 @@ Moteur haute performance de valorisation de produits dérivés développé en **
 
 ## Benchmarks & Validation Mathématique
 
+![Benchmarks & Convergence](assets/benchmarks_summary.png)
+
+
 Mesures réalisées sur 10 000 000 de trajectoires (S₀ = 100, K = 100, r = 5%, σ = 20%, T = 1.0) compilées avec `-O3 -march=native -flto` :
 
 ### 1. Validation & Précision (vs Formule Fermée de Black-Scholes)
