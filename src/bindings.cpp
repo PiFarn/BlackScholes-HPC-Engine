@@ -8,6 +8,7 @@
 #include "pde_solver.hpp"
 #include "mc_engine.hpp"
 #include "exotics.hpp"
+#include "heston.hpp"
 
 namespace py = pybind11;
 
@@ -133,5 +134,36 @@ PYBIND11_MODULE(bs_hpc, m) {
         py::arg("num_steps") = 252, py::arg("num_paths") = 1000000,
         py::arg("num_threads") = 8, py::arg("seed") = 42,
         "Prices a continuous-monitoring Barrier option with Brownian Bridge correction."
+    );
+
+    // 5. Heston Stochastic Volatility Model (Andersen QE Scheme)
+    py::class_<HestonParams>(m, "HestonParams")
+        .def(py::init<double, double, double, double, double, double, double, double, double, bool>(),
+             py::arg("spot"), py::arg("strike"), py::arg("rate"), py::arg("maturity"),
+             py::arg("v0"), py::arg("kappa"), py::arg("theta"), py::arg("xi"), py::arg("rho"),
+             py::arg("is_call") = true)
+        .def_readwrite("spot", &HestonParams::spot)
+        .def_readwrite("strike", &HestonParams::strike)
+        .def_readwrite("rate", &HestonParams::rate)
+        .def_readwrite("maturity", &HestonParams::maturity)
+        .def_readwrite("v0", &HestonParams::v0)
+        .def_readwrite("kappa", &HestonParams::kappa)
+        .def_readwrite("theta", &HestonParams::theta)
+        .def_readwrite("xi", &HestonParams::xi)
+        .def_readwrite("rho", &HestonParams::rho)
+        .def_readwrite("is_call", &HestonParams::is_call);
+
+    m.def("price_heston_mc",
+        [](const HestonParams& params, size_t num_steps, size_t num_paths, unsigned int num_threads, uint64_t seed) {
+            MCResult res;
+            {
+                py::gil_scoped_release release;
+                res = price_heston_qe_mc(params, num_steps, num_paths, num_threads, seed);
+            }
+            return py::make_tuple(res.price, res.std_error);
+        },
+        py::arg("params"), py::arg("num_steps") = 252, py::arg("num_paths") = 500000,
+        py::arg("num_threads") = 8, py::arg("seed") = 42,
+        "Prices a European option under the Heston model using Andersen QE Monte Carlo."
     );
 }

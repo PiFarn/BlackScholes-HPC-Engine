@@ -69,6 +69,16 @@ def run_tests():
     assert abs((dao_p + dai_p) - exact_p) < 5e-2, f"Barrier In-Out parity failed: {dao_p + dai_p} vs {exact_p}"
     print(f"[PASS] Barrier In-Out Parity (DO: {dao_p:.4f} + DI: {dai_p:.4f} = {dao_p + dai_p:.4f} vs Vanilla {exact_p:.4f})")
 
+
+    # 8. Heston Stochastic Volatility (Andersen QE) -> Black-Scholes limit when xi -> 0
+    heston_bs = bs_hpc.HestonParams(
+        spot=S, strike=K, rate=r, maturity=T,
+        v0=sigma**2, kappa=2.0, theta=sigma**2, xi=1e-3, rho=-0.7, is_call=True
+    )
+    h_price, h_err = bs_hpc.price_heston_mc(heston_bs, num_steps=100, num_paths=500_000, num_threads=8)
+    assert abs(h_price - exact_p) < 3e-2, f"Heston BS-limit mismatch: {h_price} vs {exact_p}"
+    print(f"[PASS] Heston Andersen-QE MC (BS limit: {h_price:.4f} +/- {1.96*h_err:.4f} vs Exact {exact_p:.4f})")
+
     print("\nALL TESTS PASSED SUCCESSFULLY!")
 
 if __name__ == "__main__":

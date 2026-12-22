@@ -21,6 +21,8 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
 * **Exotic Options Pricing Engine (`exotics.hpp`):**
   * **Arithmetic Asian Options:** Multi-threaded Monte Carlo combining antithetic variates with the closed-form geometric-average Asian option as an analytical control variate.
   * **Continuous Barrier Options (`DownAndOut`, `UpAndOut`, `DownAndIn`, `UpAndIn`):** Multi-step path simulation with **Rao-Blackwellized Brownian Bridge** survival probability weighting to eliminate discrete monitoring bias.
+* **Stochastic Volatility Engine (`heston.hpp`):**
+  * **Heston Model (Andersen QE Scheme):** Multi-threaded Monte Carlo implementing Leif Andersen's Quadratic-Exponential (QE) variance discretization with exact martingale correction (`k0*`), guaranteeing strictly positive variance and unbiased drift across high vol-of-vol regimes.
 * **Analytical-Grade Greeks Computation:**
   * **PDE Greeks:** $\Delta$ and $\Gamma$ extracted directly in $\mathcal{O}(1)$ from the spatial price grid via second-order central finite differences; $\mathcal{V}$ (Vega) via central volatility bumping.
   * **Monte Carlo Greeks:** Computed using **Common Random Numbers (CRN)** across bumped paths to eliminate finite-difference bump noise.
@@ -55,6 +57,15 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 | **C++20 Full-AVX2 (1 thread)** | `45.01 ms` | **`x12.7`** |
 | **C++20 Full-AVX2 (8 threads, zero-contention)** | **`18.23 ms`** | **`x31.4`** |
 
+### 3. Exotic Options & Heston Stochastic Volatility (500,000 paths × 252 steps)
+
+| Instrument / Model | Price (95% CI) | Execution Time (8T) | Speedup vs. NumPy |
+| :--- | :---: | :---: | :---: |
+| **Arithmetic Asian Call (NumPy raw MC)** | `5.79100` | `8070.83 ms` | `x1.0` (baseline) |
+| **Arithmetic Asian Call (C++20 + Control Variate)** | `5.77201` (`±0.00080`) | **`870.71 ms`** | **`x9.3`** |
+| **Down-and-Out Barrier Call ($B=85$, Brownian Bridge)** | `9.96095` (`±0.03034`) | **`1262.59 ms`** | — |
+| **Heston Stochastic Volatility Call (Andersen QE)** | `10.37863` (`±0.03390`) | **`1832.00 ms`** | — |
+
 ---
 
 ## Build & Usage
@@ -73,6 +84,7 @@ cmake --build build -j
 # 2. Run the unit test suite and benchmarks
 PYTHONPATH=build python3 tests/test_all.py
 PYTHONPATH=build python3 tests/benchmark.py
+PYTHONPATH=build python3 tests/benchmark_exotics.py
 ```
 
 ### Python Integration Example
@@ -111,6 +123,14 @@ barrier_price, _ = bs_hpc.price_barrier_mc(
     num_steps=252, num_paths=500_000, num_threads=8
 )
 print(f"Down-and-Out Call Price: {barrier_price:.4f}")
+
+# 7. Heston Stochastic Volatility Call option (Andersen QE scheme)
+heston_params = bs_hpc.HestonParams(
+    spot=100.0, strike=100.0, rate=0.05, maturity=1.0,
+    v0=0.04, kappa=2.0, theta=0.04, xi=0.30, rho=-0.70, is_call=True
+)
+heston_price, heston_err = bs_hpc.price_heston_mc(heston_params, num_steps=252, num_paths=500_000, num_threads=8)
+print(f"Heston Call Price: {heston_price:.4f} (+/- {1.96 * heston_err:.4f})")
 ```
 
 ---
