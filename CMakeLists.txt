@@ -35,6 +35,7 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 pybind11_add_module(bs_hpc NO_EXTRAS
     src/pde_solver.cpp
     src/mc_engine.cpp
+    src/exotics.cpp
     src/bindings.cpp
 )
 

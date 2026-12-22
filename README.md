@@ -14,10 +14,13 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
   * Semi-implicit finite-difference scheme ($\theta = 0.5$) with **Rannacher time-stepping** (4 Implicit Euler steps at $t = T$) to damp payoff kink oscillations while preserving second-order convergence $\mathcal{O}(\Delta t^2, \Delta S^2)$.
   * **European Options:** Tridiagonal linear system resolution in $\mathcal{O}(N)$ via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
   * **American Options:** Linear complementarity problem ($V \ge \text{Payoff}$) solved via **Projected Successive Over-Relaxation (PSOR)** to capture the early-exercise premium.
-* **Multi-Threaded & SIMD-Vectorized (AVX2) Monte Carlo Engine:**
-  * **AVX2 Intrinsic Kernel (`<immintrin.h>`):** Register-resident SIMD kernel processing 16 paths (8 antithetic pairs) per loop iteration using a 4-way vectorized **Xoroshiro128+** PRNG (`__m256i`) and custom minimax polynomial implementations of `log(x)`, `sin(x)`/`cos(x)` (Box-Muller), and `exp(x)` (`__m256d`, < $10^{-13}$ relative error) with zero RAM round-trips and automatic scalar fallback on non-AVX2 architectures.
+* **Multi-Threaded & SIMD-Vectorized (AVX-512 / AVX2) Monte Carlo Engine:**
+  * **AVX-512 & AVX2 Intrinsic Kernels (`<immintrin.h>`):** Register-resident SIMD kernels processing up to **32 paths (16 antithetic pairs)** per iteration on AVX-512 (`__m512d`) or **16 paths (8 pairs)** on AVX2 (`__m256d`), powered by vectorized **Xoroshiro128+** PRNGs and custom minimax polynomial implementations of `log(x)`, `sin(x)`/`cos(x)` (Box-Muller), and `exp(x)` (< $10^{-13}$ relative error) with automatic compile-time dispatch (`AVX-512 -> AVX2 -> Scalar`).
   * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own PRNG state with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
   * Variance reduction via **antithetic variates** ($\pm Z$) and rigorous standard error estimation.
+* **Exotic Options Pricing Engine (`exotics.hpp`):**
+  * **Arithmetic Asian Options:** Multi-threaded Monte Carlo combining antithetic variates with the closed-form geometric-average Asian option as an analytical control variate.
+  * **Continuous Barrier Options (`DownAndOut`, `UpAndOut`, `DownAndIn`, `UpAndIn`):** Multi-step path simulation with **Rao-Blackwellized Brownian Bridge** survival probability weighting to eliminate discrete monitoring bias.
 * **Analytical-Grade Greeks Computation:**
   * **PDE Greeks:** $\Delta$ and $\Gamma$ extracted directly in $\mathcal{O}(1)$ from the spatial price grid via second-order central finite differences; $\mathcal{V}$ (Vega) via central volatility bumping.
   * **Monte Carlo Greeks:** Computed using **Common Random Numbers (CRN)** across bumped paths to eliminate finite-difference bump noise.
@@ -97,6 +100,17 @@ print(f"Delta: {greeks.delta:.4f}, Gamma: {greeks.gamma:.4f}, Vega: {greeks.vega
 am_put = bs_hpc.OptionParams(100.0, 100.0, 0.05, 0.20, 1.0, is_call=False, is_american=True)
 am_price = bs_hpc.greeks_pde(am_put, space_steps=2000, time_steps=500).price
 print(f"American Put Price: {am_price:.4f}")
+
+# 5. Arithmetic Asian Call option (with geometric control variate)
+asian_price, asian_err = bs_hpc.price_asian_mc(option, num_steps=252, num_paths=500_000, num_threads=8)
+print(f"Asian Call Price: {asian_price:.4f} (+/- {1.96 * asian_err:.5f})")
+
+# 6. Continuous-monitoring Barrier option (Brownian Bridge)
+barrier_price, _ = bs_hpc.price_barrier_mc(
+    option, barrier=85.0, barrier_type=bs_hpc.BarrierType.DownAndOut,
+    num_steps=252, num_paths=500_000, num_threads=8
+)
+print(f"Down-and-Out Call Price: {barrier_price:.4f}")
 ```
 
 ---

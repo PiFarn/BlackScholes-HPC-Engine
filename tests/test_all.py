@@ -56,6 +56,19 @@ def run_tests():
     assert abs(mc_g.vega  - exact_v) < 5e-2, f"MC Vega mismatch:  {mc_g.vega} vs {exact_v}"
     print("[PASS] Monte Carlo Parallel Engine & CRN Greeks")
 
+
+    # 6. Discrete Arithmetic Asian Option (Control Variate + Antithetic)
+    asian_p, asian_err = bs_hpc.price_asian_mc(call_eu, num_steps=252, num_paths=500_000, num_threads=8)
+    assert 0.0 < asian_p < exact_p, f"Asian Call ({asian_p}) must be less than Vanilla Call ({exact_p})"
+    assert asian_err < 1e-3, f"Control variate std_error too high: {asian_err}"
+    print(f"[PASS] Arithmetic Asian Call MC (Price: {asian_p:.4f} +/- {1.96*asian_err:.5f} < Vanilla {exact_p:.4f})")
+
+    # 7. Barrier Options In-Out Parity: Down-and-Out + Down-and-In == Vanilla Call
+    dao_p, _ = bs_hpc.price_barrier_mc(call_eu, barrier=85.0, barrier_type=bs_hpc.BarrierType.DownAndOut, num_steps=252, num_paths=500_000, num_threads=8)
+    dai_p, _ = bs_hpc.price_barrier_mc(call_eu, barrier=85.0, barrier_type=bs_hpc.BarrierType.DownAndIn,  num_steps=252, num_paths=500_000, num_threads=8)
+    assert abs((dao_p + dai_p) - exact_p) < 5e-2, f"Barrier In-Out parity failed: {dao_p + dai_p} vs {exact_p}"
+    print(f"[PASS] Barrier In-Out Parity (DO: {dao_p:.4f} + DI: {dai_p:.4f} = {dao_p + dai_p:.4f} vs Vanilla {exact_p:.4f})")
+
     print("\nALL TESTS PASSED SUCCESSFULLY!")
 
 if __name__ == "__main__":

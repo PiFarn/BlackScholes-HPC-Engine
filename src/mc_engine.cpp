@@ -7,7 +7,225 @@
 #include <thread>
 #include <vector>
 
-#if defined(__AVX2__)
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+
+// ============================================================================
+// 0. Pure-Register AVX-512 Kernel (8-wide double __m512d -> 32 paths / iter)
+// ============================================================================
+struct Avx512Xoroshiro128Plus {
+    __m512i s0;
+    __m512i s1;
+
+    static inline std::uint64_t splitmix64(std::uint64_t& x) noexcept {
+        std::uint64_t z = (x += 0x9e3779b97f4a7c15ULL);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    }
+
+    explicit Avx512Xoroshiro128Plus(std::uint64_t seed) noexcept {
+        alignas(64) std::uint64_t init0[8], init1[8];
+        for (int i = 0; i < 8; ++i) {
+            init0[i] = splitmix64(seed);
+            init1[i] = splitmix64(seed);
+        }
+        s0 = _mm512_load_si512(init0);
+        s1 = _mm512_load_si512(init1);
+    }
+
+    inline __m512d next_uniform_double() noexcept {
+        const __m512i res = _mm512_add_epi64(s0, s1);
+        __m512i t1 = _mm512_xor_si512(s1, s0);
+        s0 = _mm512_xor_si512(_mm512_xor_si512(_mm512_rol_epi64(s0, 24), t1), _mm512_slli_epi64(t1, 16));
+        s1 = _mm512_rol_epi64(t1, 37);
+
+        const __m512i shifted = _mm512_srli_epi64(res, 11);
+        const __m512i exp_bits = _mm512_set1_epi64(0x3FF0000000000000ULL);
+        const __m512d one_to_two = _mm512_castsi512_pd(_mm512_or_si512(shifted, exp_bits));
+        return _mm512_sub_pd(one_to_two, _mm512_set1_pd(0.9999999999999998));
+    }
+};
+
+inline __m512d mm512_exp_pd(__m512d x) noexcept {
+    x = _mm512_max_pd(x, _mm512_set1_pd(-700.0));
+    x = _mm512_min_pd(x, _mm512_set1_pd(700.0));
+
+    const __m512d log2e  = _mm512_set1_pd(1.44269504088896340736);
+    const __m512d ln2_hi = _mm512_set1_pd(0.69314718036912381649);
+    const __m512d ln2_lo = _mm512_set1_pd(1.90821492927058770002e-10);
+
+    __m512d fx = _mm512_roundscale_pd(_mm512_mul_pd(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m512d r = _mm512_fnmadd_pd(fx, ln2_hi, x);
+    r = _mm512_fnmadd_pd(fx, ln2_lo, r);
+
+    __m512d p = _mm512_fmadd_pd(_mm512_set1_pd(1.0 / 5040.0), r, _mm512_set1_pd(1.0 / 720.0));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(1.0 / 120.0));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(1.0 / 24.0));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(1.0 / 6.0));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(0.5));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(1.0));
+    p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(1.0));
+
+    __m512i ki64 = _mm512_cvtpd_epi64(fx);
+    __m512i exp_bits = _mm512_slli_epi64(_mm512_add_epi64(ki64, _mm512_set1_epi64(1023)), 52);
+    return _mm512_mul_pd(p, _mm512_castsi512_pd(exp_bits));
+}
+
+inline __m512d mm512_log_pd(__m512d x) noexcept {
+    const __m512i xi = _mm512_castpd_si512(x);
+    const __m512i e64 = _mm512_sub_epi64(
+        _mm512_srli_epi64(_mm512_and_si512(xi, _mm512_set1_epi64(0x7FF0000000000000ULL)), 52),
+        _mm512_set1_epi64(1023)
+    );
+    __m512d e = _mm512_cvtepi64_pd(e64);
+    __m512d m = _mm512_castsi512_pd(_mm512_or_si512(
+        _mm512_and_si512(xi, _mm512_set1_epi64(0x000FFFFFFFFFFFFFULL)),
+        _mm512_set1_epi64(0x3FF0000000000000ULL)
+    ));
+
+    const __m512d one = _mm512_set1_pd(1.0);
+    const __mm512d cmp_mask_d = _mm512_cmp_pd_mask(m, _mm512_set1_pd(1.41421356237309504880), _CMP_GT_OQ);
+    const __mmask8 k = _mm512_cmp_pd_mask(m, _mm512_set1_pd(1.41421356237309504880), _CMP_GT_OQ);
+    (void)cmp_mask_d;
+    m = _mm512_mask_mul_pd(m, k, m, _mm512_set1_pd(0.5));
+    e = _mm512_mask_add_pd(e, k, e, one);
+
+    const __m512d u = _mm512_div_pd(_mm512_sub_pd(m, one), _mm512_add_pd(m, one));
+    const __m512d u2 = _mm512_mul_pd(u, u);
+
+    __m512d poly = _mm512_set1_pd(1.0 / 11.0);
+    poly = _mm512_fmadd_pd(poly, u2, _mm512_set1_pd(1.0 / 9.0));
+    poly = _mm512_fmadd_pd(poly, u2, _mm512_set1_pd(1.0 / 7.0));
+    poly = _mm512_fmadd_pd(poly, u2, _mm512_set1_pd(1.0 / 5.0));
+    poly = _mm512_fmadd_pd(poly, u2, _mm512_set1_pd(1.0 / 3.0));
+    poly = _mm512_fmadd_pd(poly, u2, one);
+
+    const __m512d ln_m = _mm512_mul_pd(_mm512_add_pd(u, u), poly);
+    return _mm512_fmadd_pd(e, _mm512_set1_pd(0.69314718055994530942), ln_m);
+}
+
+inline void mm512_sincos_pd(__m512d x, __m512d& out_sin, __m512d& out_cos) noexcept {
+    const __m512d inv_pio2 = _mm512_set1_pd(0.63661977236758134308);
+    const __m512d pio2_hi  = _mm512_set1_pd(1.57079632679489661923);
+    const __m512d pio2_lo  = _mm512_set1_pd(6.12323399573676588613e-17);
+
+    __m512d qf = _mm512_roundscale_pd(_mm512_mul_pd(x, inv_pio2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m512i q64 = _mm512_cvtpd_epi64(qf);
+
+    __m512d r = _mm512_fnmadd_pd(qf, pio2_hi, x);
+    r = _mm512_fnmadd_pd(qf, pio2_lo, r);
+    const __m512d r2 = _mm512_mul_pd(r, r);
+
+    __m512d s_poly = _mm512_set1_pd(-1.0 / 6227020800.0);
+    s_poly = _mm512_fmadd_pd(s_poly, r2, _mm512_set1_pd(1.0 / 39916800.0));
+    s_poly = _mm512_fmadd_pd(s_poly, r2, _mm512_set1_pd(-1.0 / 362880.0));
+    s_poly = _mm512_fmadd_pd(s_poly, r2, _mm512_set1_pd(1.0 / 5040.0));
+    s_poly = _mm512_fmadd_pd(s_poly, r2, _mm512_set1_pd(-1.0 / 120.0));
+    s_poly = _mm512_fmadd_pd(s_poly, r2, _mm512_set1_pd(1.0 / 6.0));
+    s_poly = _mm512_fnmadd_pd(s_poly, r2, _mm512_set1_pd(1.0));
+    const __m512d sin_r = _mm512_mul_pd(r, s_poly);
+
+    __m512d c_poly = _mm512_set1_pd(1.0 / 479001600.0);
+    c_poly = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(-1.0 / 3628800.0));
+    c_poly = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(1.0 / 40320.0));
+    c_poly = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(-1.0 / 720.0));
+    c_poly = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(1.0 / 24.0));
+    c_poly = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(-0.5));
+    const __m512d cos_r = _mm512_fmadd_pd(c_poly, r2, _mm512_set1_pd(1.0));
+
+    const __m512i one_i = _mm512_set1_epi64(1);
+    const __m512i two_i = _mm512_set1_epi64(2);
+    const __mmask8 swap_k = _mm512_cmpeq_epi64_mask(_mm512_and_si512(q64, one_i), one_i);
+
+    __m512d s_base = _mm512_mask_blend_pd(swap_k, sin_r, cos_r);
+    __m512d c_base = _mm512_mask_blend_pd(swap_k, cos_r, sin_r);
+
+    const __m512i sin_neg = _mm512_slli_epi64(_mm512_and_si512(q64, two_i), 62);
+    const __m512i cos_neg = _mm512_slli_epi64(_mm512_and_si512(_mm512_add_epi64(q64, one_i), two_i), 62);
+
+    out_sin = _mm512_xor_pd(s_base, _mm512_castsi512_pd(sin_neg));
+    out_cos = _mm512_xor_pd(c_base, _mm512_castsi512_pd(cos_neg));
+}
+
+// AVX-512 Worker Kernel: processes 16 antithetic pairs (32 paths) per iteration!
+ThreadAccumulator simulate_chunk(
+    const OptionParams& params,
+    std::size_t num_pairs,
+    std::uint64_t seed
+) {
+    Avx512Xoroshiro128Plus rng(seed);
+
+    const double drift_s = (params.rate - 0.5 * params.volatility * params.volatility) * params.maturity;
+    const double vol_sqrt_t_s = params.volatility * std::sqrt(params.maturity);
+
+    const __m512d v_s0 = _mm512_set1_pd(params.spot);
+    const __m512d v_k = _mm512_set1_pd(params.strike);
+    const __m512d v_drift = _mm512_set1_pd(drift_s);
+    const __m512d v_vol = _mm512_set1_pd(vol_sqrt_t_s);
+    const __m512d v_zero = _mm512_setzero_pd();
+    const __m512d v_half = _mm512_set1_pd(0.5);
+    const __m512d v_neg_two = _mm512_set1_pd(-2.0);
+    const __m512d v_two_pi = _mm512_set1_pd(6.28318530717958647692);
+
+    __m512d v_sum = _mm512_setzero_pd();
+    __m512d v_sum_sq = _mm512_setzero_pd();
+
+    auto eval_8_pairs = [&](__m512d z) noexcept {
+        const __m512d st_plus = _mm512_mul_pd(v_s0, mm512_exp_pd(_mm512_fmadd_pd(v_vol, z, v_drift)));
+        const __m512d st_minus = _mm512_mul_pd(v_s0, mm512_exp_pd(_mm512_fnmadd_pd(v_vol, z, v_drift)));
+
+        __m512d pay_plus, pay_minus;
+        if (params.is_call) {
+            pay_plus = _mm512_max_pd(_mm512_sub_pd(st_plus, v_k), v_zero);
+            pay_minus = _mm512_max_pd(_mm512_sub_pd(st_minus, v_k), v_zero);
+        } else {
+            pay_plus = _mm512_max_pd(_mm512_sub_pd(v_k, st_plus), v_zero);
+            pay_minus = _mm512_max_pd(_mm512_sub_pd(v_k, st_minus), v_zero);
+        }
+
+        const __m512d pair_pay = _mm512_mul_pd(v_half, _mm512_add_pd(pay_plus, pay_minus));
+        v_sum = _mm512_add_pd(v_sum, pair_pay);
+        v_sum_sq = _mm512_fmadd_pd(pair_pay, pair_pay, v_sum_sq);
+    };
+
+    const std::size_t simd_blocks = num_pairs / 16;
+    for (std::size_t b = 0; b < simd_blocks; ++b) {
+        const __m512d u1 = rng.next_uniform_double();
+        const __m512d u2 = rng.next_uniform_double();
+
+        const __m512d radius = _mm512_sqrt_pd(_mm512_mul_pd(v_neg_two, mm512_log_pd(u1)));
+        const __m512d angle = _mm512_mul_pd(v_two_pi, u2);
+
+        __m512d sin_a, cos_a;
+        mm512_sincos_pd(angle, sin_a, cos_a);
+
+        eval_8_pairs(_mm512_mul_pd(radius, cos_a));
+        eval_8_pairs(_mm512_mul_pd(radius, sin_a));
+    }
+
+    ThreadAccumulator acc;
+    acc.sum_payoff = _mm512_reduce_add_pd(v_sum);
+    acc.sum_sq_payoff = _mm512_reduce_add_pd(v_sum_sq);
+    acc.pairs_processed = num_pairs;
+
+    const std::size_t tail = num_pairs % 16;
+    if (tail > 0) {
+        std::mt19937_64 tail_rng(seed ^ 0xABCDEF123456789ULL);
+        std::normal_distribution<double> norm_dist(0.0, 1.0);
+        for (std::size_t i = 0; i < tail; ++i) {
+            const double z = norm_dist(tail_rng);
+            const double s_plus = params.spot * std::exp(drift_s + vol_sqrt_t_s * z);
+            const double s_minus = params.spot * std::exp(drift_s - vol_sqrt_t_s * z);
+            const double p = 0.5 * (params.payoff(s_plus) + params.payoff(s_minus));
+            acc.sum_payoff += p;
+            acc.sum_sq_payoff += p * p;
+        }
+    }
+
+    return acc;
+}
+
+#elif defined(__AVX2__)
 #include <immintrin.h>
 #endif
 

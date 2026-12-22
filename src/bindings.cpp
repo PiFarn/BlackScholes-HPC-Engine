@@ -7,6 +7,7 @@
 #include "option.hpp"
 #include "pde_solver.hpp"
 #include "mc_engine.hpp"
+#include "exotics.hpp"
 
 namespace py = pybind11;
 
@@ -96,5 +97,41 @@ PYBIND11_MODULE(bs_hpc, m) {
         },
         py::arg("params"), py::arg("num_paths") = 2000000, py::arg("num_threads") = 8, py::arg("seed") = 42
     );
-}
 
+    // 4. Exotic Options (Asian & Barrier)
+    py::enum_<BarrierType>(m, "BarrierType")
+        .value("DownAndOut", BarrierType::DownAndOut)
+        .value("UpAndOut", BarrierType::UpAndOut)
+        .value("DownAndIn", BarrierType::DownAndIn)
+        .value("UpAndIn", BarrierType::UpAndIn);
+
+    m.def("price_asian_mc",
+        [](const OptionParams& params, size_t num_steps, size_t num_paths, unsigned int num_threads, uint64_t seed) {
+            MCResult res;
+            {
+                py::gil_scoped_release release;
+                res = price_asian_arithmetic_mc(params, num_steps, num_paths, num_threads, seed);
+            }
+            return py::make_tuple(res.price, res.std_error);
+        },
+        py::arg("params"), py::arg("num_steps") = 252, py::arg("num_paths") = 1000000,
+        py::arg("num_threads") = 8, py::arg("seed") = 42,
+        "Prices a discrete arithmetic Asian option using geometric control variates."
+    );
+
+    m.def("price_barrier_mc",
+        [](const OptionParams& params, double barrier, BarrierType barrier_type,
+           size_t num_steps, size_t num_paths, unsigned int num_threads, uint64_t seed) {
+            MCResult res;
+            {
+                py::gil_scoped_release release;
+                res = price_barrier_mc(params, barrier, barrier_type, num_steps, num_paths, num_threads, seed);
+            }
+            return py::make_tuple(res.price, res.std_error);
+        },
+        py::arg("params"), py::arg("barrier"), py::arg("barrier_type"),
+        py::arg("num_steps") = 252, py::arg("num_paths") = 1000000,
+        py::arg("num_threads") = 8, py::arg("seed") = 42,
+        "Prices a continuous-monitoring Barrier option with Brownian Bridge correction."
+    );
+}
