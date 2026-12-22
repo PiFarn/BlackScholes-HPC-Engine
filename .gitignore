@@ -2,7 +2,3 @@ build/
 .venv/
 __pycache__/
 *.so
-*.pyd
-.vscode/
-install.md
-install.md

@@ -4,7 +4,7 @@ from scipy.stats import norm
 import bs_hpc
 
 # ==============================================================================
-# 1. Référence Analytique (Formule fermée de Black-Scholes)
+# 1. Analytical Reference (Closed-Form Black-Scholes Formula)
 # ==============================================================================
 def black_scholes_analytical(S: float, K: float, r: float, sigma: float, T: float, is_call: bool = True) -> float:
     d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
@@ -14,7 +14,7 @@ def black_scholes_analytical(S: float, K: float, r: float, sigma: float, T: floa
     return float(K * np.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1))
 
 # ==============================================================================
-# 2. Référence Python / NumPy Vectorisée (pour mesurer le speedup C++)
+# 2. Vectorized Python / NumPy Baseline (for measuring C++ speedup)
 # ==============================================================================
 def monte_carlo_numpy(S: float, K: float, r: float, sigma: float, T: float, num_paths: int, is_call: bool = True) -> float:
     rng = np.random.default_rng(42)
@@ -34,7 +34,7 @@ def monte_carlo_numpy(S: float, K: float, r: float, sigma: float, T: float, num_
     return float(np.exp(-r * T) * np.mean(payoffs))
 
 # ==============================================================================
-# 3. Suite de Validation & Benchmarks
+# 3. Validation & Benchmark Suite
 # ==============================================================================
 def run_validation_and_benchmarks():
     S, K, r, sigma, T = 100.0, 100.0, 0.05, 0.20, 1.0
@@ -45,10 +45,10 @@ def run_validation_and_benchmarks():
     bs_put = black_scholes_analytical(S, K, r, sigma, T, False)
 
     print("=" * 72)
-    print("1. VALIDATION MATHÉMATIQUE & PARITÉ CALL-PUT")
+    print("1. MATHEMATICAL VALIDATION & PUT-CALL PARITY")
     print("=" * 72)
 
-    # Test EDP Crank-Nicolson
+    # Crank-Nicolson PDE Test
     space_steps, time_steps = 4000, 1000
     t0 = time.perf_counter()
     pde_call_grid = bs_hpc.price_pde_crank_nicolson(call_opt, space_steps=space_steps, time_steps=time_steps)
@@ -58,26 +58,26 @@ def run_validation_and_benchmarks():
     pde_put_grid = bs_hpc.price_pde_crank_nicolson(put_opt, space_steps=space_steps, time_steps=time_steps)
     pde_put_price = pde_put_grid[space_steps // 4]
 
-    # Vérification parité Call - Put = S - K * exp(-rT)
+    # Verify Put-Call Parity: Call - Put = S - K * exp(-rT)
     parity_lhs = pde_call_price - pde_put_price
     parity_rhs = S - K * np.exp(-r * T)
 
-    print(f"Black-Scholes Analytique (Call) : {bs_call:.6f}")
-    print(f"EDP Crank-Nicolson C++   (Call) : {pde_call_price:.6f} | Erreur: {abs(pde_call_price - bs_call):.2e} ({t_pde:.2f} ms)")
-    print(f"Parité Call-Put (EDP)           : {parity_lhs:.6f} vs Théorique: {parity_rhs:.6f} (Écart: {abs(parity_lhs - parity_rhs):.2e})")
+    print(f"Analytical Black-Scholes (Call) : {bs_call:.6f}")
+    print(f"C++ Crank-Nicolson PDE   (Call) : {pde_call_price:.6f} | Error: {abs(pde_call_price - bs_call):.2e} ({t_pde:.2f} ms)")
+    print(f"Put-Call Parity (PDE)           : {parity_lhs:.6f} vs. Theoretical: {parity_rhs:.6f} (Diff: {abs(parity_lhs - parity_rhs):.2e})")
 
     print("\n" + "=" * 72)
-    print("2. BENCHMARK MONTE-CARLO : PYTHON/NUMPY VS C++20 MULTI-THREADÉ")
+    print("2. MONTE CARLO BENCHMARK: PYTHON/NUMPY VS. MULTI-THREADED C++20")
     print("=" * 72)
 
     num_paths = 10_000_000
 
-    # Mesure NumPy
+    # NumPy benchmark
     t0 = time.perf_counter()
     price_np = monte_carlo_numpy(S, K, r, sigma, T, num_paths, True)
     t_np = (time.perf_counter() - t0) * 1000
 
-    # Mesure C++20 (1 thread vs 8 threads)
+    # C++20 benchmark (1 thread vs. 8 threads)
     t0 = time.perf_counter()
     price_cpp_1t, _ = bs_hpc.price_monte_carlo(call_opt, num_paths=num_paths, num_threads=1)
     t_cpp_1t = (time.perf_counter() - t0) * 1000
@@ -86,11 +86,11 @@ def run_validation_and_benchmarks():
     price_cpp_mt, err_cpp_mt = bs_hpc.price_monte_carlo(call_opt, num_paths=num_paths, num_threads=8)
     t_cpp_mt = (time.perf_counter() - t0) * 1000
 
-    print(f"Trajectoires simulées : {num_paths:,} (avec variables antithétiques)")
-    print(f"Python + NumPy (vectorisé) : {price_np:.6f} | Temps : {t_np:7.2f} ms")
-    print(f"C++20 (1 thread)           : {price_cpp_1t:.6f} | Temps : {t_cpp_1t:7.2f} ms (Speedup vs NumPy: x{t_np/t_cpp_1t:.1f})")
-    print(f"C++20 (8 threads, no-lock) : {price_cpp_mt:.6f} | Temps : {t_cpp_mt:7.2f} ms (Speedup vs NumPy: x{t_np/t_cpp_mt:.1f})")
-    print(f"Intervalle de confiance 95%: [{price_cpp_mt - 1.96*err_cpp_mt:.6f}, {price_cpp_mt + 1.96*err_cpp_mt:.6f}]")
+    print(f"Simulated paths            : {num_paths:,} (with antithetic variates)")
+    print(f"Python + NumPy (vectorized): {price_np:.6f} | Time: {t_np:7.2f} ms")
+    print(f"C++20 (1 thread)           : {price_cpp_1t:.6f} | Time: {t_cpp_1t:7.2f} ms (Speedup vs. NumPy: x{t_np/t_cpp_1t:.1f})")
+    print(f"C++20 (8 threads, no-lock) : {price_cpp_mt:.6f} | Time: {t_cpp_mt:7.2f} ms (Speedup vs. NumPy: x{t_np/t_cpp_mt:.1f})")
+    print(f"95% Confidence Interval    : [{price_cpp_mt - 1.96*err_cpp_mt:.6f}, {price_cpp_mt + 1.96*err_cpp_mt:.6f}]")
 
 if __name__ == "__main__":
     run_validation_and_benchmarks()

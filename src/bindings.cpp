@@ -3,32 +3,31 @@
 #include <pybind11/stl.h>
 #include <vector>
 
-// Vos futurs headers C++ purs
+// Pure C++ headers
 #include "option.hpp"
 #include "pde_solver.hpp"
 #include "mc_engine.hpp"
 
-
 namespace py = pybind11;
 
-// Utilitaire : convertit un std::vector<double> en array NumPy 1D (sans fuite mémoire)
+// Helper: converts a std::vector<double> into a 1D NumPy array without copying (zero-leak)
 py::array_t<double> vector_to_numpy(std::vector<double>&& vec) {
     auto* vec_ptr = new std::vector<double>(std::move(vec));
     auto capsule = py::capsule(vec_ptr, [](void* p) {
         delete reinterpret_cast<std::vector<double>*>(p);
     });
     return py::array_t<double>(
-        {vec_ptr->size()},          // Dimensions (1D)
+        {vec_ptr->size()},          // Shape (1D)
         {sizeof(double)},           // Strides
-        vec_ptr->data(),            // Pointeur brut vers les données
-        capsule                     // Gestionnaire de durée de vie Python
+        vec_ptr->data(),            // Raw data pointer
+        capsule                     // Python lifetime manager
     );
 }
 
 PYBIND11_MODULE(bs_hpc, m) {
-    m.doc() = "Moteur haute performance Black-Scholes (EDP Crank-Nicolson & Monte-Carlo C++20)";
+    m.doc() = "High-Performance Black-Scholes Engine (C++20 Crank-Nicolson PDE & Monte Carlo)";
 
-    // 1. Exposition d'une structure de paramètres d'option
+    // 1. Expose OptionParams struct
     py::class_<OptionParams>(m, "OptionParams")
         .def(py::init<double, double, double, double, double, bool, bool>(),
              py::arg("spot"), py::arg("strike"), py::arg("rate"),
@@ -42,45 +41,45 @@ PYBIND11_MODULE(bs_hpc, m) {
         .def_readwrite("is_call", &OptionParams::is_call)
         .def_readwrite("is_american", &OptionParams::is_american);
 
-
-    // 2. Exposition du solveur EDP (Crank-Nicolson)
+    // 2. Expose Crank-Nicolson PDE solver
     m.def("price_pde_crank_nicolson",
         [](const OptionParams& params, size_t space_steps, size_t time_steps) {
             std::vector<double> price_grid;
             {
-                // Libération explicite du GIL Python pendant le calcul C++
+                // Explicitly release the Python GIL during C++ computation
                 py::gil_scoped_release release;
                 price_grid = solve_crank_nicolson(params, space_steps, time_steps);
             }
-            // Retour direct sous forme de numpy.ndarray sans recopie des données
+            // Return directly as a zero-copy numpy.ndarray
             return vector_to_numpy(std::move(price_grid));
         },
         py::arg("params"), py::arg("space_steps") = 500, py::arg("time_steps") = 500,
-        "Resout l'EDP de Black-Scholes par Crank-Nicolson et renvoie la grille de prix."
+        "Solves the Black-Scholes PDE via Crank-Nicolson and returns the price grid."
     );
 
-    // 3. Exposition du moteur Monte-Carlo multi-threadé
+    // 3. Expose multi-threaded Monte Carlo engine
     m.def("price_monte_carlo",
         [](const OptionParams& params, size_t num_paths, unsigned int num_threads) {
             MCResult res;
             {
-                // Indispensable pour que les threads C++ tournent en parallèle sans bloquer Python
+                // Required so C++ threads run in parallel without blocking Python
                 py::gil_scoped_release release;
                 res = run_monte_carlo_parallel(params, num_paths, num_threads);
             }
             return py::make_tuple(res.price, res.std_error);
         },
         py::arg("params"), py::arg("num_paths") = 1000000, py::arg("num_threads") = 4,
-        "Simule des trajectoires Monte-Carlo (variables antithetiques) et renvoie (prix, erreur_std)."
+        "Simulates Monte Carlo paths (antithetic variates) and returns (price, std_error)."
     );
-        // Exposition de la structure GreeksResult
+
+    // Expose GreeksResult struct
     py::class_<GreeksResult>(m, "GreeksResult")
         .def_readonly("price", &GreeksResult::price)
         .def_readonly("delta", &GreeksResult::delta)
         .def_readonly("gamma", &GreeksResult::gamma)
         .def_readonly("vega", &GreeksResult::vega);
 
-    // Grecques via EDP Crank-Nicolson
+    // Greeks via Crank-Nicolson PDE
     m.def("greeks_pde",
         [](const OptionParams& params, size_t space_steps, size_t time_steps) {
             py::gil_scoped_release release;
@@ -89,7 +88,7 @@ PYBIND11_MODULE(bs_hpc, m) {
         py::arg("params"), py::arg("space_steps") = 2000, py::arg("time_steps") = 500
     );
 
-    // Grecques via Monte-Carlo (Common Random Numbers)
+    // Greeks via Monte Carlo (Common Random Numbers)
     m.def("greeks_mc",
         [](const OptionParams& params, size_t num_paths, unsigned int num_threads, uint64_t seed) {
             py::gil_scoped_release release;
@@ -97,5 +96,5 @@ PYBIND11_MODULE(bs_hpc, m) {
         },
         py::arg("params"), py::arg("num_paths") = 2000000, py::arg("num_threads") = 8, py::arg("seed") = 42
     );
-
 }
+

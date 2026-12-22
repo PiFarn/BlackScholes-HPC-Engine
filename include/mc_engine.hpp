@@ -10,14 +10,14 @@ struct MCResult {
 };
 
 /**
- * Simule des trajectoires Monte-Carlo en parallèle (std::async / std::thread)
- * avec réduction de variance par variables antithétiques.
+ * Simulates Monte Carlo paths in parallel (std::async / std::thread)
+ * using antithetic variates for variance reduction.
  * 
- * @param params      Paramètres de l'option
- * @param num_paths   Nombre total de trajectoires (paires antithétiques)
- * @param num_threads Nombre de threads CPU à mobiliser
- * @param base_seed   Graine initiale du générateur Mersenne Twister (std::mt19937_64)
- * @return            Structure contenant le prix actualisé et l'erreur standard
+ * @param params      Option parameters
+ * @param num_paths   Total number of paths (antithetic pairs)
+ * @param num_threads Number of CPU threads to utilize
+ * @param base_seed   Initial seed for the Mersenne Twister generator (std::mt19937_64)
+ * @return            Struct containing the discounted option price and standard error
  */
 [[nodiscard]] MCResult run_monte_carlo_parallel(
     const OptionParams& params,
@@ -27,8 +27,8 @@ struct MCResult {
 );
 
 /**
- * Calcule le prix et les Grecques par Monte-Carlo en utilisant la méthode des
- * nombres aléatoires communs (Common Random Numbers - CRN) pour éliminer la variance de bump.
+ * Computes option price and Greeks via Monte Carlo using Common Random Numbers (CRN)
+ * to eliminate finite-difference bump variance.
  */
 [[nodiscard]] GreeksResult compute_greeks_mc(
     const OptionParams& params,
@@ -36,3 +36,4 @@ struct MCResult {
     unsigned int num_threads = 4,
     std::uint64_t base_seed = 42
 );
+

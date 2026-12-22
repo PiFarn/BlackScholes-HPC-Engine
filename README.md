@@ -1,81 +1,82 @@
 # BlackScholes-HPC-Engine
 
-Moteur haute performance de valorisation de produits dérivés développé en **C++20** et exposé en **Python 3** via **pybind11**. Ce projet implémente et compare deux méthodes numériques de référence en finance quantitative : la résolution d'Équations aux Dérivées Partielles (EDP) par différences finies et la simulation Monte-Carlo parallèle.
+High-performance derivatives pricing engine developed in **C++20** and exposed to **Python 3** via **pybind11**. This project implements and benchmarks two reference numerical methods in quantitative finance: Partial Differential Equation (PDE) finite-difference solving and parallel Monte Carlo simulation.
 
 ---
 
-## Architecture & Choix Techniques (HPC / Low-Latency)
+## Architecture & Technical Choices (HPC / Low-Latency)
 
-* **Solveur EDP (Crank-Nicolson & Algorithme de Thomas) :**
-  * Schéma aux différences finies semi-implicite (θ = 0.5), inconditionnellement stable et convergent à l'ordre \(\mathcal{O}(\Delta t^2, \Delta S^2)\).
-  * Résolution linéaire tridiagonale en \(\mathcal{O}(N)\) via l'algorithme de Thomas (TDMA) avec **zéro allocation dynamique** dans la boucle temporelle (`std::span`, réutilisation de tampons pré-alloués pour maximiser la localité en cache L1/L2).
-* **Moteur Monte-Carlo Multi-threadé :**
-  * Parallélisation native via `std::async` sans verrou (`lock-free` / zéro contention) : chaque worker thread dispose de son propre générateur `std::mt19937_64` avec décalage déterministe de graine et de ses accumulateurs locaux (élimination du *false sharing*).
-  * Réduction de variance par **variables antithétiques** (± Z) et estimation rigoureuse de l'erreur standard.
-* **Interopérabilité C++20 / Python (`pybind11`) :**
-  * Libération explicite du GIL (`py::gil_scoped_release`) durant les calculs intensifs.
-  * Transfert de grilles de prix vers NumPy **sans copie mémoire** (`zero-copy`) via `py::capsule`.
+* **PDE Solver (Crank-Nicolson & Thomas Algorithm):**
+  * Semi-implicit finite-difference scheme (θ = 0.5), unconditionally stable and second-order accurate \(\mathcal{O}(\Delta t^2, \Delta S^2)\).
+  * Tridiagonal linear system resolution in \(\mathcal{O}(N)\) via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
+* **Multi-Threaded Monte Carlo Engine:**
+  * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own `std::mt19937_64` generator with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
+  * Variance reduction via **antithetic variates** (± Z) and rigorous standard error estimation.
+* **C++20 / Python Interoperability (`pybind11`):**
+  * Explicit release of the Python GIL (`py::gil_scoped_release`) during compute-intensive workloads.
+  * **Zero-copy** transfer of pricing grids to NumPy via `py::capsule`.
 
 ---
 
-## Benchmarks & Validation Mathématique
+## Benchmarks & Mathematical Validation
 
 ![Benchmarks & Convergence](assets/benchmarks_summary.png)
 
+Measurements performed over 10,000,000 paths (S₀ = 100, K = 100, r = 5%, σ = 20%, T = 1.0) compiled with `-O3 -march=native -flto`:
 
-Mesures réalisées sur 10 000 000 de trajectoires (S₀ = 100, K = 100, r = 5%, σ = 20%, T = 1.0) compilées avec `-O3 -march=native -flto` :
+### 1. Validation & Accuracy (vs. Closed-Form Black-Scholes Formula)
 
-### 1. Validation & Précision (vs Formule Fermée de Black-Scholes)
-
-| Méthode | Prix Call | Erreur Absolue | Temps d'exécution |
+| Method | Call Price | Absolute Error | Execution Time |
 | :--- | :---: | :---: | :---: |
-| **Black-Scholes Analytique** | `10.450584` | — | — |
-| **EDP Crank-Nicolson C++20** (4000 × 1000) | `10.450559` | `2.45e-05` | `71.18 ms` |
-| **Monte-Carlo C++20** (10⁷ trajectoires) | `10.454671` | `4.09e-03` (IC 95% : `±0.0064`) | `88.73 ms` |
+| **Analytical Black-Scholes** | `10.450584` | — | — |
+| **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `46.70 ms` |
+| **C++20 Monte Carlo** (10⁷ paths) | `10.454671` | `4.09e-03` (95% CI: `±0.0064`) | `61.45 ms` |
 
-* **Vérification de la Parité Call-Put (EDP) :** Écart de `9.87e-10` par rapport à la valeur théorique \(S_0 - K e^{-rT}\).
+* **Put-Call Parity Verification (PDE):** Deviation of `4.75e-07` from the theoretical value \(S_0 - K e^{-rT}\).
 
-### 2. Performance Monte-Carlo : Python/NumPy vs C++20
+### 2. Monte Carlo Performance: Python/NumPy vs. C++20
 
-| Implémentation | Temps d'exécution (10⁷ paths) | Speedup vs NumPy |
+| Implementation | Execution Time (10⁷ paths) | Speedup vs. NumPy |
 | :--- | :---: | :---: |
-| **Python + NumPy (vectorisé)** | `1861.58 ms` | `x1.0` (référence) |
-| **C++20 (1 thread)** | `452.25 ms` | **`x4.1`** |
-| **C++20 (8 threads, zero-contention)** | **`88.73 ms`** | **`x21.0`** |
+| **Python + NumPy (vectorized)** | `980.41 ms` | `x1.0` (baseline) |
+| **C++20 (1 thread)** | `293.90 ms` | **`x3.3`** |
+| **C++20 (8 threads, zero-contention)** | **`61.45 ms`** | **`x16.0`** |
 
 ---
 
-## Compilation & Utilisation
+## Build & Usage
 
-### Prérequis
-* Compilateur compatible **C++20** (GCC ≥ 11, Clang ≥ 14 ou MSVC)
+### Prerequisites
+* **C++20**-compliant compiler (GCC ≥ 11, Clang ≥ 14, or MSVC)
 * **CMake** ≥ 3.18
-* **Python** ≥ 3.10 (`numpy`, `scipy`)
+* **Python** ≥ 3.10 (`numpy`, `scipy`, `matplotlib`)
 
 ### Build & Tests
 ```bash
-# 1. Configuration et compilation en mode Release
+# 1. Configure and build in Release mode
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 
-# 2. Exécution de la suite de validation et des benchmarks
+# 2. Run the unit test suite and benchmarks
+PYTHONPATH=build python3 tests/test_all.py
 PYTHONPATH=build python3 tests/benchmark.py
 ```
 
-### Exemple d'intégration Python
+### Python Integration Example
 ```python
 import bs_hpc
 
-# Définition d'un Call Européen ATM
+# Define an ATM European Call option
 option = bs_hpc.OptionParams(
     spot=100.0, strike=100.0, rate=0.05,
     volatility=0.20, maturity=1.0, is_call=True
 )
 
-# Valorisation par Monte-Carlo parallèle (8 threads)
+# Parallel Monte Carlo pricing (8 threads)
 price, std_err = bs_hpc.price_monte_carlo(option, num_paths=10_000_000, num_threads=8)
-print(f"Prix MC : {price:.6f} (+/- {1.96 * std_err:.6f})")
+print(f"MC Price: {price:.6f} (+/- {1.96 * std_err:.6f})")
 
-# Grille complète des prix par EDP Crank-Nicolson (retourne un numpy.ndarray zero-copy)
+# Full price grid via Crank-Nicolson PDE (returns a zero-copy numpy.ndarray)
 price_grid = bs_hpc.price_pde_crank_nicolson(option, space_steps=4000, time_steps=1000)
 ```
+

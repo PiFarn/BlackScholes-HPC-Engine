@@ -6,12 +6,12 @@
 #include <vector>
 
 /**
- * Résout l'EDP de Black-Scholes par schéma aux différences finies Crank-Nicolson.
+ * Solves the Black-Scholes PDE using the Crank-Nicolson finite-difference scheme.
  * 
- * @param params      Paramètres de l'option (S0, K, r, sigma, T, is_call)
- * @param space_steps Nombre de points de discrétisation sur l'axe du sous-jacent (S)
- * @param time_steps  Nombre de pas de temps jusqu'à maturité (T)
- * @return            Vecteur des prix de l'option sur toute la grille spatiale à t = 0
+ * @param params      Option parameters (S0, K, r, sigma, T, is_call)
+ * @param space_steps Number of discretization steps along the underlying asset axis (S)
+ * @param time_steps  Number of time steps until maturity (T)
+ * @return            Vector of option prices across the entire spatial grid at t = 0
  */
 [[nodiscard]] std::vector<double> solve_crank_nicolson(
     const OptionParams& params,
@@ -20,13 +20,13 @@
 );
 
 /**
- * Algorithme de Thomas (TDMA) pour résoudre un système tridiagonal Ax = d en O(N).
- * Note : utilisation de std::span (C++20) pour éviter toute allocation mémoire dans la boucle temporelle.
+ * Thomas algorithm (TDMA) to solve a tridiagonal system Ax = d in O(N).
+ * Note: Uses std::span (C++20) to avoid any heap allocations inside the time loop.
  * 
- * @param lower Sous-diagonale (taille N - 1)
- * @param diag  Diagonale principale (taille N)
- * @param upper Sur-diagonale (taille N - 1)
- * @param rhs   Membre de droite d (taille N), écrasé avec la solution x en sortie
+ * @param lower Sub-diagonal (size N - 1)
+ * @param diag  Main diagonal (size N)
+ * @param upper Super-diagonal (size N - 1)
+ * @param rhs   Right-hand side vector d (size N), overwritten with solution x on output
  */
 void solve_tridiagonal_thomas(
     std::span<const double> lower,
@@ -36,11 +36,12 @@ void solve_tridiagonal_thomas(
 );
 
 /**
- * Calcule le prix et les Grecques (Delta, Gamma, Vega) par EDP Crank-Nicolson.
- * Delta et Gamma sont extraits en O(1) depuis la grille spatiale ; Vega par différence centrée.
+ * Computes option price and Greeks (Delta, Gamma, Vega) via Crank-Nicolson PDE.
+ * Delta and Gamma are extracted in O(1) from the spatial grid; Vega via central finite differences.
  */
 [[nodiscard]] GreeksResult compute_greeks_pde(
     const OptionParams& params,
     std::size_t space_steps,
     std::size_t time_steps
 );
+

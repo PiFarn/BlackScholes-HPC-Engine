@@ -15,17 +15,17 @@ struct ThreadAccumulator {
     std::size_t pairs_processed = 0;
 };
 
-// Fonction exécutée indépendamment par chaque worker thread (aucune mémoire partagée en écriture)
+// Function executed independently by each worker thread (no shared writable memory)
 ThreadAccumulator simulate_chunk(
     const OptionParams& params,
     std::size_t num_pairs,
     std::uint64_t seed
 ) {
-    // Générateur Mersenne Twister 64-bit local au thread (évite tout faux partage de cache / false sharing)
+    // Thread-local 64-bit Mersenne Twister generator (prevents cache false sharing)
     std::mt19937_64 rng(seed);
     std::normal_distribution<double> norm_dist(0.0, 1.0);
 
-    // Pré-calcul des constantes hors de la boucle critique
+    // Pre-compute constants outside the hot loop
     const double drift = (params.rate - 0.5 * params.volatility * params.volatility) * params.maturity;
     const double vol_sqrt_t = params.volatility * std::sqrt(params.maturity);
     const double s0 = params.spot;
@@ -36,11 +36,11 @@ ThreadAccumulator simulate_chunk(
     for (std::size_t i = 0; i < num_pairs; ++i) {
         const double z = norm_dist(rng);
 
-        // Trajectoire directe (+Z) et trajectoire antithétique (-Z)
+        // Direct path (+Z) and antithetic path (-Z)
         const double s_t_plus  = s0 * std::exp(drift + vol_sqrt_t * z);
         const double s_t_minus = s0 * std::exp(drift - vol_sqrt_t * z);
 
-        // Moyenne de la paire antithétique (estimateur élémentaire à variance réduite)
+        // Average of the antithetic pair (variance-reduced elementary estimator)
         const double pair_payoff = 0.5 * (params.payoff(s_t_plus) + params.payoff(s_t_minus));
 
         acc.sum_payoff += pair_payoff;
@@ -62,12 +62,12 @@ MCResult run_monte_carlo_parallel(
         throw std::invalid_argument("num_paths must be at least 2");
     }
 
-    // Détection automatique du nombre de cœurs matériels si num_threads == 0
+    // Auto-detect hardware thread count if num_threads == 0
     if (num_threads == 0) {
         num_threads = std::max(1u, std::thread::hardware_concurrency());
     }
 
-    // Chaque paire antithétique génère 2 trajectoires
+    // Each antithetic pair generates 2 paths
     const std::size_t total_pairs = num_paths / 2;
     const unsigned int effective_threads = static_cast<unsigned int>(
         std::min<std::size_t>(num_threads, total_pairs)
@@ -79,10 +79,10 @@ MCResult run_monte_carlo_parallel(
     std::vector<std::future<ThreadAccumulator>> futures;
     futures.reserve(effective_threads);
 
-    // Lancement asynchrone des tâches sur les threads OS
+    // Launch tasks asynchronously across OS threads
     for (unsigned int t = 0; t < effective_threads; ++t) {
         const std::size_t chunk_pairs = pairs_per_thread + (t < remainder_pairs ? 1 : 0);
-        // Décalage premier pour décorréler les séquences Mersenne Twister entre threads
+        // Prime offset to decorrelate Mersenne Twister sequences across threads
         const std::uint64_t thread_seed = base_seed + static_cast<std::uint64_t>(t) * 1000003ULL;
 
         futures.emplace_back(
@@ -90,7 +90,7 @@ MCResult run_monte_carlo_parallel(
         );
     }
 
-    // Réduction (agrégation) des résultats de tous les threads
+    // Reduce (aggregate) results from all threads
     double total_sum = 0.0;
     double total_sum_sq = 0.0;
     std::size_t actual_pairs = 0;
@@ -120,24 +120,24 @@ GreeksResult compute_greeks_mc(
     unsigned int num_threads,
     std::uint64_t base_seed
 ) {
-    // Prix central
+    // Central price
     const double price = run_monte_carlo_parallel(params, num_paths, num_threads, base_seed).price;
 
-    // Bump relatif de 0.5% sur le Spot pour stabiliser l'estimateur du Gamma
+    // 0.5% relative Spot bump to stabilize the Gamma estimator
     const double ds = 0.005 * params.spot;
     OptionParams spot_up = params;
     spot_up.spot += ds;
     OptionParams spot_down = params;
     spot_down.spot -= ds;
 
-    // IMPÉRATIF : réutilisation de la même base_seed (Common Random Numbers)
+    // CRITICAL: reuse the exact same base_seed (Common Random Numbers)
     const double p_up   = run_monte_carlo_parallel(spot_up, num_paths, num_threads, base_seed).price;
     const double p_down = run_monte_carlo_parallel(spot_down, num_paths, num_threads, base_seed).price;
 
     const double delta = (p_up - p_down) / (2.0 * ds);
     const double gamma = (p_up - 2.0 * price + p_down) / (ds * ds);
 
-    // Bump de volatilité (0.1% = 0.001) avec la même base_seed
+    // Volatility bump (0.1% = 0.001) using the same base_seed
     const double d_sigma = 0.001;
     OptionParams vol_up = params;
     vol_up.volatility += d_sigma;
@@ -150,3 +150,4 @@ GreeksResult compute_greeks_mc(
 
     return GreeksResult{price, delta, gamma, vega};
 }
+

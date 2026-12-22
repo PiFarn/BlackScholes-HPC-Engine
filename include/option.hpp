@@ -25,3 +25,4 @@ struct GreeksResult {
     double gamma;
     double vega;
 };
+

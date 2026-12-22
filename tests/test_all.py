@@ -1,0 +1,63 @@
+import numpy as np
+from scipy.stats import norm
+import bs_hpc
+
+def bs_exact_greeks(S: float, K: float, r: float, sigma: float, T: float, is_call: bool = True):
+    sqrt_t = np.sqrt(T)
+    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * sqrt_t)
+    d2 = d1 - sigma * sqrt_t
+    pdf_d1 = norm.pdf(d1)
+
+    if is_call:
+        price = S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2)
+        delta = norm.cdf(d1)
+    else:
+        price = K * np.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1)
+        delta = norm.cdf(d1) - 1.0
+
+    gamma = pdf_d1 / (S * sigma * sqrt_t)
+    vega = S * pdf_d1 * sqrt_t
+    return float(price), float(delta), float(gamma), float(vega)
+
+def run_tests():
+    S, K, r, sigma, T = 100.0, 100.0, 0.05, 0.20, 1.0
+    call_eu = bs_hpc.OptionParams(S, K, r, sigma, T, is_call=True, is_american=False)
+    put_eu  = bs_hpc.OptionParams(S, K, r, sigma, T, is_call=False, is_american=False)
+    put_am  = bs_hpc.OptionParams(S, K, r, sigma, T, is_call=False, is_american=True)
+
+    # 1. Exact Analytical Reference
+    exact_p, exact_d, exact_g, exact_v = bs_exact_greeks(S, K, r, sigma, T, is_call=True)
+
+    # 2. PDE Crank-Nicolson & Greeks
+    pde_g = bs_hpc.greeks_pde(call_eu, space_steps=4000, time_steps=1000)
+    assert abs(pde_g.price - exact_p) < 1e-4, f"PDE Price mismatch: {pde_g.price} vs {exact_p}"
+    assert abs(pde_g.delta - exact_d) < 1e-4, f"PDE Delta mismatch: {pde_g.delta} vs {exact_d}"
+    assert abs(pde_g.gamma - exact_g) < 1e-4, f"PDE Gamma mismatch: {pde_g.gamma} vs {exact_g}"
+    assert abs(pde_g.vega  - exact_v) < 1e-3, f"PDE Vega mismatch:  {pde_g.vega} vs {exact_v}"
+    print("[PASS] PDE European Call Price & Greeks (Delta, Gamma, Vega)")
+
+    # 3. Zero-copy NumPy capsule memory integrity check
+    grid = bs_hpc.price_pde_crank_nicolson(call_eu, space_steps=1000, time_steps=200)
+    assert isinstance(grid, np.ndarray) and grid.shape == (1001,)
+    assert np.all(np.isfinite(grid))
+    print("[PASS] Zero-copy NumPy grid transfer & memory safety")
+
+    # 4. American Put (PSOR solver): American Put >= European Put
+    put_eu_price = bs_hpc.greeks_pde(put_eu, space_steps=2000, time_steps=500).price
+    put_am_price = bs_hpc.greeks_pde(put_am, space_steps=2000, time_steps=500).price
+    assert put_am_price > put_eu_price, f"American Put ({put_am_price}) must exceed European Put ({put_eu_price})"
+    print(f"[PASS] American Put PSOR solver (EU: {put_eu_price:.4f} < US: {put_am_price:.4f})")
+
+    # 5. Monte Carlo & Common Random Numbers (CRN) Greeks
+    mc_g = bs_hpc.greeks_mc(call_eu, num_paths=2_000_000, num_threads=4, seed=42)
+    assert abs(mc_g.price - exact_p) < 2e-2, f"MC Price mismatch: {mc_g.price} vs {exact_p}"
+    assert abs(mc_g.delta - exact_d) < 5e-3, f"MC Delta mismatch: {mc_g.delta} vs {exact_d}"
+    assert abs(mc_g.gamma - exact_g) < 5e-3, f"MC Gamma mismatch: {mc_g.gamma} vs {exact_g}"
+    assert abs(mc_g.vega  - exact_v) < 5e-2, f"MC Vega mismatch:  {mc_g.vega} vs {exact_v}"
+    print("[PASS] Monte Carlo Parallel Engine & CRN Greeks")
+
+    print("\nALL TESTS PASSED SUCCESSFULLY!")
+
+if __name__ == "__main__":
+    run_tests()
+
