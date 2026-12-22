@@ -34,4 +34,3 @@ jobs:
         env:
           PYTHONPATH: build
         run: python tests/test_all.py
-

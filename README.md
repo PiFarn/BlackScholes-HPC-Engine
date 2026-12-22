@@ -1,17 +1,24 @@
 # BlackScholes-HPC-Engine
 
+[![C++20 & Python CI](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 High-performance derivatives pricing engine developed in **C++20** and exposed to **Python 3** via **pybind11**. This project implements and benchmarks two reference numerical methods in quantitative finance: Partial Differential Equation (PDE) finite-difference solving and parallel Monte Carlo simulation.
 
 ---
 
 ## Architecture & Technical Choices (HPC / Low-Latency)
 
-* **PDE Solver (Crank-Nicolson & Thomas Algorithm):**
-  * Semi-implicit finite-difference scheme ($\theta = 0.5$), unconditionally stable and second-order accurate $\mathcal{O}(\Delta t^2, \Delta S^2)$.
-  * Tridiagonal linear system resolution in $\mathcal{O}(N)$ via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
+* **PDE Solver (Crank-Nicolson, Rannacher Smoothing & PSOR):**
+  * Semi-implicit finite-difference scheme ($\theta = 0.5$) with **Rannacher time-stepping** (4 Implicit Euler steps at $t = T$) to damp payoff kink oscillations while preserving second-order convergence $\mathcal{O}(\Delta t^2, \Delta S^2)$.
+  * **European Options:** Tridiagonal linear system resolution in $\mathcal{O}(N)$ via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
+  * **American Options:** Linear complementarity problem ($V \ge \text{Payoff}$) solved via **Projected Successive Over-Relaxation (PSOR)** to capture the early-exercise premium.
 * **Multi-Threaded Monte Carlo Engine:**
   * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own `std::mt19937_64` generator with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
   * Variance reduction via **antithetic variates** ($\pm Z$) and rigorous standard error estimation.
+* **Analytical-Grade Greeks Computation:**
+  * **PDE Greeks:** $\Delta$ and $\Gamma$ extracted directly in $\mathcal{O}(1)$ from the spatial price grid via second-order central finite differences; $\mathcal{V}$ (Vega) via central volatility bumping.
+  * **Monte Carlo Greeks:** Computed using **Common Random Numbers (CRN)** across bumped paths to eliminate finite-difference bump noise.
 * **C++20 / Python Interoperability (`pybind11`):**
   * Explicit release of the Python GIL (`py::gil_scoped_release`) during compute-intensive workloads.
   * **Zero-copy** transfer of pricing grids to NumPy via `py::capsule`.
@@ -33,6 +40,7 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 | **C++20 Monte Carlo** ($10^7$ paths) | `10.454671` | `4.09e-03` (95% CI: `±0.0064`) | `61.45 ms` |
 
 * **Put-Call Parity Verification (PDE):** Deviation of `4.75e-07` from the theoretical value $S_0 - K e^{-rT}$.
+* **American Put Early-Exercise Premium (PSOR):** European Put = `5.5734` vs. American Put = `6.0900` ($S_0 = K = 100$).
 
 ### 2. Monte Carlo Performance: Python/NumPy vs. C++20
 
@@ -69,14 +77,28 @@ import bs_hpc
 # Define an ATM European Call option
 option = bs_hpc.OptionParams(
     spot=100.0, strike=100.0, rate=0.05,
-    volatility=0.20, maturity=1.0, is_call=True
+    volatility=0.20, maturity=1.0, is_call=True, is_american=False
 )
 
-# Parallel Monte Carlo pricing (8 threads)
+# 1. Parallel Monte Carlo pricing (8 threads)
 price, std_err = bs_hpc.price_monte_carlo(option, num_paths=10_000_000, num_threads=8)
 print(f"MC Price: {price:.6f} (+/- {1.96 * std_err:.6f})")
 
-# Full price grid via Crank-Nicolson PDE (returns a zero-copy numpy.ndarray)
+# 2. Full price grid via Crank-Nicolson PDE (returns a zero-copy numpy.ndarray)
 price_grid = bs_hpc.price_pde_crank_nicolson(option, space_steps=4000, time_steps=1000)
+
+# 3. Greeks via PDE or Common Random Numbers Monte Carlo
+greeks = bs_hpc.greeks_pde(option, space_steps=2000, time_steps=500)
+print(f"Delta: {greeks.delta:.4f}, Gamma: {greeks.gamma:.4f}, Vega: {greeks.vega:.4f}")
+
+# 4. American Put option pricing via PSOR
+am_put = bs_hpc.OptionParams(100.0, 100.0, 0.05, 0.20, 1.0, is_call=False, is_american=True)
+am_price = bs_hpc.greeks_pde(am_put, space_steps=2000, time_steps=500).price
+print(f"American Put Price: {am_price:.4f}")
 ```
 
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
