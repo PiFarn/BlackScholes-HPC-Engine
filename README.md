@@ -14,8 +14,9 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
   * Semi-implicit finite-difference scheme ($\theta = 0.5$) with **Rannacher time-stepping** (4 Implicit Euler steps at $t = T$) to damp payoff kink oscillations while preserving second-order convergence $\mathcal{O}(\Delta t^2, \Delta S^2)$.
   * **European Options:** Tridiagonal linear system resolution in $\mathcal{O}(N)$ via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
   * **American Options:** Linear complementarity problem ($V \ge \text{Payoff}$) solved via **Projected Successive Over-Relaxation (PSOR)** to capture the early-exercise premium.
-* **Multi-Threaded Monte Carlo Engine:**
-  * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own `std::mt19937_64` generator with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
+* **Multi-Threaded & SIMD-Vectorized (AVX2) Monte Carlo Engine:**
+  * **AVX2 Intrinsic Kernel (`<immintrin.h>`):** Processes 8 paths (4 antithetic pairs) per loop iteration using a 4-way vectorized **Xoroshiro128+** PRNG (`__m256i`), Box-Muller normal transform, and a custom degree-7 Cody-Waite polynomial `exp(x)` approximation (`__m256d`) with automatic scalar fallback on non-AVX2 architectures.
+  * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own PRNG state with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
   * Variance reduction via **antithetic variates** ($\pm Z$) and rigorous standard error estimation.
 * **Analytical-Grade Greeks Computation:**
   * **PDE Greeks:** $\Delta$ and $\Gamma$ extracted directly in $\mathcal{O}(1)$ from the spatial price grid via second-order central finite differences; $\mathcal{V}$ (Vega) via central volatility bumping.
@@ -37,8 +38,8 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 | Method | Call Price | Absolute Error | Execution Time |
 | :--- | :---: | :---: | :---: |
 | **Analytical Black-Scholes** | `10.450584` | — | — |
-| **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `46.70 ms` |
-| **C++20 Monte Carlo** ($10^7$ paths) | `10.454671` | `4.09e-03` (95% CI: `±0.0064`) | `61.45 ms` |
+| **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `46.76 ms` |
+| **C++20 AVX2 Monte Carlo** ($10^7$ paths) | `10.449159` | `1.42e-03` (95% CI: `±0.0064`) | `41.32 ms` |
 
 * **Put-Call Parity Verification (PDE):** Deviation of `4.75e-07` from the theoretical value $S_0 - K e^{-rT}$.
 * **American Put Early-Exercise Premium (PSOR):** European Put = `5.5734` vs. American Put = `6.0900` ($S_0 = K = 100$).
@@ -47,9 +48,9 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 
 | Implementation | Execution Time ($10^7$ paths) | Speedup vs. NumPy |
 | :--- | :---: | :---: |
-| **Python + NumPy (vectorized)** | `980.41 ms` | `x1.0` (baseline) |
-| **C++20 (1 thread)** | `293.90 ms` | **`x3.3`** |
-| **C++20 (8 threads, zero-contention)** | **`61.45 ms`** | **`x16.0`** |
+| **Python + NumPy (vectorized)** | `414.13 ms` | `x1.0` (baseline) |
+| **C++20 AVX2 (1 thread)** | `130.91 ms` | **`x3.2`** |
+| **C++20 AVX2 (8 threads, zero-contention)** | **`41.32 ms`** | **`x10.0`** |
 
 ---
 
