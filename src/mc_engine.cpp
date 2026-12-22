@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-#if defined(__AVX512F__) && defined(__AVX512DQ__)
+#if defined(__AVX512F__) && defined(__AVX512DQ__) && defined(__FMA__)
 
 // ============================================================================
 // 0. Pure-Register AVX-512 Kernel (8-wide double __m512d -> 32 paths / iter)
@@ -225,7 +225,7 @@ ThreadAccumulator simulate_chunk(
     return acc;
 }
 
-#elif defined(__AVX2__)
+#elif defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 #endif
 
@@ -440,6 +440,30 @@ inline double hsum256_pd(__m256d v) noexcept {
 // ============================================================================
 // 3. Pure-Register AVX2 Worker Kernel: 8 antithetic pairs (16 paths) / loop!
 // ============================================================================
+inline void eval_4_pairs_avx2(
+    __m256d z, __m256d v_s0, __m256d v_k, __m256d v_drift, __m256d v_vol,
+    __m256d v_zero, __m256d v_half, bool is_call, __m256d& v_sum, __m256d& v_sum_sq
+) noexcept {
+    const __m256d arg_plus = _mm256_fmadd_pd(v_vol, z, v_drift);
+    const __m256d arg_minus = _mm256_fnmadd_pd(v_vol, z, v_drift);
+
+    const __m256d st_plus = _mm256_mul_pd(v_s0, mm256_exp_pd(arg_plus));
+    const __m256d st_minus = _mm256_mul_pd(v_s0, mm256_exp_pd(arg_minus));
+
+    __m256d pay_plus, pay_minus;
+    if (is_call) {
+        pay_plus = _mm256_max_pd(_mm256_sub_pd(st_plus, v_k), v_zero);
+        pay_minus = _mm256_max_pd(_mm256_sub_pd(st_minus, v_k), v_zero);
+    } else {
+        pay_plus = _mm256_max_pd(_mm256_sub_pd(v_k, st_plus), v_zero);
+        pay_minus = _mm256_max_pd(_mm256_sub_pd(v_k, st_minus), v_zero);
+    }
+
+    const __m256d pair_pay = _mm256_mul_pd(v_half, _mm256_add_pd(pay_plus, pay_minus));
+    v_sum = _mm256_add_pd(v_sum, pair_pay);
+    v_sum_sq = _mm256_fmadd_pd(pair_pay, pair_pay, v_sum_sq);
+}
+
 ThreadAccumulator simulate_chunk(
     const OptionParams& params,
     std::size_t num_pairs,
@@ -462,26 +486,7 @@ ThreadAccumulator simulate_chunk(
     __m256d v_sum = _mm256_setzero_pd();
     __m256d v_sum_sq = _mm256_setzero_pd();
 
-    auto eval_4_pairs = [&](__m256d z) noexcept {
-        const __m256d arg_plus = _mm256_fmadd_pd(v_vol, z, v_drift);
-        const __m256d arg_minus = _mm256_fnmadd_pd(v_vol, z, v_drift);
 
-        const __m256d st_plus = _mm256_mul_pd(v_s0, mm256_exp_pd(arg_plus));
-        const __m256d st_minus = _mm256_mul_pd(v_s0, mm256_exp_pd(arg_minus));
-
-        __m256d pay_plus, pay_minus;
-        if (params.is_call) {
-            pay_plus = _mm256_max_pd(_mm256_sub_pd(st_plus, v_k), v_zero);
-            pay_minus = _mm256_max_pd(_mm256_sub_pd(st_minus, v_k), v_zero);
-        } else {
-            pay_plus = _mm256_max_pd(_mm256_sub_pd(v_k, st_plus), v_zero);
-            pay_minus = _mm256_max_pd(_mm256_sub_pd(v_k, st_minus), v_zero);
-        }
-
-        const __m256d pair_pay = _mm256_mul_pd(v_half, _mm256_add_pd(pay_plus, pay_minus));
-        v_sum = _mm256_add_pd(v_sum, pair_pay);
-        v_sum_sq = _mm256_fmadd_pd(pair_pay, pair_pay, v_sum_sq);
-    };
 
     const std::size_t simd_blocks = num_pairs / 8;
     for (std::size_t b = 0; b < simd_blocks; ++b) {
@@ -497,8 +502,8 @@ ThreadAccumulator simulate_chunk(
         const __m256d z0 = _mm256_mul_pd(radius, cos_a);
         const __m256d z1 = _mm256_mul_pd(radius, sin_a);
 
-        eval_4_pairs(z0);
-        eval_4_pairs(z1);
+        eval_4_pairs_avx2(z0, v_s0, v_k, v_drift, v_vol, v_zero, v_half, params.is_call, v_sum, v_sum_sq);
+        eval_4_pairs_avx2(z1, v_s0, v_k, v_drift, v_vol, v_zero, v_half, params.is_call, v_sum, v_sum_sq);
     }
 
     ThreadAccumulator acc;
