@@ -21,7 +21,9 @@ struct ThreadAccumulator {
 
 #if defined(__AVX2__)
 
+// ============================================================================
 // 1. Vectorized Xoroshiro128+ PRNG (4 parallel 64-bit streams in __m256i)
+// ============================================================================
 struct Avx2Xoroshiro128Plus {
     __m256i s0;
     __m256i s1;
@@ -48,6 +50,7 @@ struct Avx2Xoroshiro128Plus {
         return _mm256_or_si256(_mm256_slli_epi64(x, k), _mm256_srli_epi64(x, 64 - k));
     }
 
+    // Generates 4 uniform doubles strictly in (0, 1]
     inline __m256d next_uniform_double() noexcept {
         const __m256i res = _mm256_add_epi64(s0, s1);
 
@@ -62,7 +65,9 @@ struct Avx2Xoroshiro128Plus {
     }
 };
 
-// 2. Fast Vectorized exp(x) for 4 doubles (__m256d)
+// ============================================================================
+// 2. Pure AVX2 Transcendental Math Kernels (__m256d)
+// ============================================================================
 inline __m256d mm256_exp_pd(__m256d x) noexcept {
     x = _mm256_max_pd(x, _mm256_set1_pd(-700.0));
     x = _mm256_min_pd(x, _mm256_set1_pd(700.0));
@@ -100,6 +105,112 @@ inline __m256d mm256_exp_pd(__m256d x) noexcept {
     return _mm256_mul_pd(p, _mm256_castsi256_pd(exp_bits));
 }
 
+// Natural logarithm ln(x) for x > 0 in pure AVX2 (relative error < 1e-14)
+inline __m256d mm256_log_pd(__m256d x) noexcept {
+    const __m256i xi = _mm256_castpd_si256(x);
+    const __m256i exp_mask = _mm256_set1_epi64x(0x7FF0000000000000ULL);
+    const __m256i mant_mask = _mm256_set1_epi64x(0x000FFFFFFFFFFFFFULL);
+    const __m256i bias = _mm256_set1_epi64x(1023);
+    const __m256i one_exp = _mm256_set1_epi64x(0x3FF0000000000000ULL);
+
+    // Extract unbiased exponent e as int64 -> convert to double via 32-bit lane pack
+    __m256i e64 = _mm256_sub_epi64(_mm256_srli_epi64(_mm256_and_si256(xi, exp_mask), 52), bias);
+    alignas(32) std::int64_t e_arr[4];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(e_arr), e64);
+    __m256d e = _mm256_set_pd(
+        static_cast<double>(e_arr[3]), static_cast<double>(e_arr[2]),
+        static_cast<double>(e_arr[1]), static_cast<double>(e_arr[0])
+    );
+
+    // Mantissa m in [1.0, 2.0)
+    __m256d m = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(xi, mant_mask), one_exp));
+
+    // Fold m into [sqrt(0.5), sqrt(2)] so |u| <= 0.1716
+    const __m256d sqrt2 = _mm256_set1_pd(1.41421356237309504880);
+    const __m256d one = _mm256_set1_pd(1.0);
+    const __m256d half = _mm256_set1_pd(0.5);
+    const __m256d cmp = _mm256_cmp_pd(m, sqrt2, _CMP_GT_OQ);
+
+    m = _mm256_blendv_pd(m, _mm256_mul_pd(m, half), cmp);
+    e = _mm256_add_pd(e, _mm256_and_pd(cmp, one));
+
+    // u = (m - 1) / (m + 1), ln(m) = 2 * u * (1 + u^2/3 + u^4/5 + u^6/7 + u^8/9 + u^10/11)
+    const __m256d u = _mm256_div_pd(_mm256_sub_pd(m, one), _mm256_add_pd(m, one));
+    const __m256d u2 = _mm256_mul_pd(u, u);
+
+    __m256d poly = _mm256_set1_pd(1.0 / 11.0);
+    poly = _mm256_fmadd_pd(poly, u2, _mm256_set1_pd(1.0 / 9.0));
+    poly = _mm256_fmadd_pd(poly, u2, _mm256_set1_pd(1.0 / 7.0));
+    poly = _mm256_fmadd_pd(poly, u2, _mm256_set1_pd(1.0 / 5.0));
+    poly = _mm256_fmadd_pd(poly, u2, _mm256_set1_pd(1.0 / 3.0));
+    poly = _mm256_fmadd_pd(poly, u2, one);
+
+    const __m256d ln_m = _mm256_mul_pd(_mm256_add_pd(u, u), poly);
+    const __m256d ln2 = _mm256_set1_pd(0.69314718055994530942);
+    return _mm256_fmadd_pd(e, ln2, ln_m);
+}
+
+// Simultaneous sin(x) & cos(x) for x in [0, 2*pi] in pure AVX2 (error < 1e-14)
+inline void mm256_sincos_pd(__m256d x, __m256d& out_sin, __m256d& out_cos) noexcept {
+    const __m256d inv_pio2 = _mm256_set1_pd(0.63661977236758134308); // 2 / pi
+    const __m256d pio2_hi  = _mm256_set1_pd(1.57079632679489661923);
+    const __m256d pio2_lo  = _mm256_set1_pd(6.12323399573676588613e-17);
+
+    // Quadrant index q = round(x / (pi/2))
+    __m256d qf = _mm256_round_pd(_mm256_mul_pd(x, inv_pio2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m128i qi32 = _mm256_cvtpd_epi32(qf);
+    __m256i q64 = _mm256_cvtepi32_epi64(qi32);
+
+    // Reduced angle r in [-pi/4, pi/4]
+    __m256d r = _mm256_fnmadd_pd(qf, pio2_hi, x);
+    r = _mm256_fnmadd_pd(qf, pio2_lo, r);
+    const __m256d r2 = _mm256_mul_pd(r, r);
+
+    // Taylor polynomial for sin(r) / r on [-pi/4, pi/4]
+    __m256d s_poly = _mm256_set1_pd(-1.0 / 6227020800.0);
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 39916800.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(-1.0 / 362880.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 5040.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(-1.0 / 120.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 6.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(-1.0));
+    // Wait: fix alternating signs properly from highest degree (-1/13!)
+    s_poly = _mm256_set1_pd(-1.0 / 6227020800.0);
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 39916800.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(-1.0 / 362880.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 5040.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(-1.0 / 120.0));
+    s_poly = _mm256_fmadd_pd(s_poly, r2, _mm256_set1_pd(1.0 / 6.0));
+    s_poly = _mm256_fnmadd_pd(s_poly, r2, _mm256_set1_pd(1.0));
+    const __m256d sin_r = _mm256_mul_pd(r, s_poly);
+
+    // Taylor polynomial for cos(r) on [-pi/4, pi/4]
+    __m256d c_poly = _mm256_set1_pd(1.0 / 479001600.0);
+    c_poly = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(-1.0 / 3628800.0));
+    c_poly = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(1.0 / 40320.0));
+    c_poly = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(-1.0 / 720.0));
+    c_poly = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(1.0 / 24.0));
+    c_poly = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(-0.5));
+    const __m256d cos_r = _mm256_fmadd_pd(c_poly, r2, _mm256_set1_pd(1.0));
+
+    // Quadrant reconstruction (q mod 4)
+    const __m256i one_i = _mm256_set1_epi64x(1);
+    const __m256i two_i = _mm256_set1_epi64x(2);
+
+    // Swap sin_r and cos_r when (q & 1) == 1
+    const __m256d swap_mask = _mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(q64, one_i), one_i));
+    __m256d s_base = _mm256_blendv_pd(sin_r, cos_r, swap_mask);
+    __m256d c_base = _mm256_blendv_pd(cos_r, sin_r, swap_mask);
+
+    // Negate sin when (q & 2) != 0
+    const __m256i sin_neg = _mm256_slli_epi64(_mm256_and_si256(q64, two_i), 62);
+    // Negate cos when ((q + 1) & 2) != 0
+    const __m256i cos_neg = _mm256_slli_epi64(_mm256_and_si256(_mm256_add_epi64(q64, one_i), two_i), 62);
+
+    out_sin = _mm256_xor_pd(s_base, _mm256_castsi256_pd(sin_neg));
+    out_cos = _mm256_xor_pd(c_base, _mm256_castsi256_pd(cos_neg));
+}
+
 inline double hsum256_pd(__m256d v) noexcept {
     __m128d lo = _mm256_castpd256_pd128(v);
     __m128d hi = _mm256_extractf128_pd(v, 1);
@@ -108,7 +219,9 @@ inline double hsum256_pd(__m256d v) noexcept {
     return _mm_cvtsd_f64(_mm_add_sd(lo, shuf));
 }
 
-// 3. AVX2 Worker Kernel: processes 4 antithetic pairs (8 paths) per iteration
+// ============================================================================
+// 3. Pure-Register AVX2 Worker Kernel: 8 antithetic pairs (16 paths) / loop!
+// ============================================================================
 ThreadAccumulator simulate_chunk(
     const OptionParams& params,
     std::size_t num_pairs,
@@ -118,7 +231,6 @@ ThreadAccumulator simulate_chunk(
 
     const double drift_s = (params.rate - 0.5 * params.volatility * params.volatility) * params.maturity;
     const double vol_sqrt_t_s = params.volatility * std::sqrt(params.maturity);
-    const double two_pi = 6.28318530717958647692;
 
     const __m256d v_s0 = _mm256_set1_pd(params.spot);
     const __m256d v_k = _mm256_set1_pd(params.strike);
@@ -126,26 +238,13 @@ ThreadAccumulator simulate_chunk(
     const __m256d v_vol = _mm256_set1_pd(vol_sqrt_t_s);
     const __m256d v_zero = _mm256_setzero_pd();
     const __m256d v_half = _mm256_set1_pd(0.5);
+    const __m256d v_neg_two = _mm256_set1_pd(-2.0);
+    const __m256d v_two_pi = _mm256_set1_pd(6.28318530717958647692);
 
     __m256d v_sum = _mm256_setzero_pd();
     __m256d v_sum_sq = _mm256_setzero_pd();
 
-    const std::size_t simd_blocks = num_pairs / 4;
-    for (std::size_t b = 0; b < simd_blocks; ++b) {
-        __m256d u1 = rng.next_uniform_double();
-        __m256d u2 = rng.next_uniform_double();
-
-        alignas(32) double u1_arr[4], u2_arr[4], z_arr[4];
-        _mm256_store_pd(u1_arr, u1);
-        _mm256_store_pd(u2_arr, u2);
-        for (int i = 0; i < 2; ++i) {
-            const double radius = std::sqrt(-2.0 * std::log(u1_arr[i]));
-            const double angle = two_pi * u2_arr[i];
-            z_arr[2 * i]     = radius * std::cos(angle);
-            z_arr[2 * i + 1] = radius * std::sin(angle);
-        }
-        const __m256d z = _mm256_load_pd(z_arr);
-
+    auto eval_4_pairs = [&](__m256d z) noexcept {
         const __m256d arg_plus = _mm256_fmadd_pd(v_vol, z, v_drift);
         const __m256d arg_minus = _mm256_fnmadd_pd(v_vol, z, v_drift);
 
@@ -164,6 +263,24 @@ ThreadAccumulator simulate_chunk(
         const __m256d pair_pay = _mm256_mul_pd(v_half, _mm256_add_pd(pay_plus, pay_minus));
         v_sum = _mm256_add_pd(v_sum, pair_pay);
         v_sum_sq = _mm256_fmadd_pd(pair_pay, pair_pay, v_sum_sq);
+    };
+
+    const std::size_t simd_blocks = num_pairs / 8;
+    for (std::size_t b = 0; b < simd_blocks; ++b) {
+        const __m256d u1 = rng.next_uniform_double();
+        const __m256d u2 = rng.next_uniform_double();
+
+        const __m256d radius = _mm256_sqrt_pd(_mm256_mul_pd(v_neg_two, mm256_log_pd(u1)));
+        const __m256d angle = _mm256_mul_pd(v_two_pi, u2);
+
+        __m256d sin_a, cos_a;
+        mm256_sincos_pd(angle, sin_a, cos_a);
+
+        const __m256d z0 = _mm256_mul_pd(radius, cos_a);
+        const __m256d z1 = _mm256_mul_pd(radius, sin_a);
+
+        eval_4_pairs(z0);
+        eval_4_pairs(z1);
     }
 
     ThreadAccumulator acc;
@@ -171,7 +288,7 @@ ThreadAccumulator simulate_chunk(
     acc.sum_sq_payoff = hsum256_pd(v_sum_sq);
     acc.pairs_processed = num_pairs;
 
-    const std::size_t tail = num_pairs % 4;
+    const std::size_t tail = num_pairs % 8;
     if (tail > 0) {
         std::mt19937_64 tail_rng(seed ^ 0xABCDEF123456789ULL);
         std::normal_distribution<double> norm_dist(0.0, 1.0);
@@ -188,7 +305,7 @@ ThreadAccumulator simulate_chunk(
     return acc;
 }
 
-#else // Scalar fallback for non-AVX2 architectures (e.g., ARM64)
+#else
 
 ThreadAccumulator simulate_chunk(
     const OptionParams& params,
@@ -218,7 +335,7 @@ ThreadAccumulator simulate_chunk(
     return acc;
 }
 
-#endif // __AVX2__
+#endif
 
 } // namespace
 

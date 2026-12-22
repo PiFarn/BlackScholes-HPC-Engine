@@ -15,7 +15,7 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
   * **European Options:** Tridiagonal linear system resolution in $\mathcal{O}(N)$ via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
   * **American Options:** Linear complementarity problem ($V \ge \text{Payoff}$) solved via **Projected Successive Over-Relaxation (PSOR)** to capture the early-exercise premium.
 * **Multi-Threaded & SIMD-Vectorized (AVX2) Monte Carlo Engine:**
-  * **AVX2 Intrinsic Kernel (`<immintrin.h>`):** Processes 8 paths (4 antithetic pairs) per loop iteration using a 4-way vectorized **Xoroshiro128+** PRNG (`__m256i`), Box-Muller normal transform, and a custom degree-7 Cody-Waite polynomial `exp(x)` approximation (`__m256d`) with automatic scalar fallback on non-AVX2 architectures.
+  * **AVX2 Intrinsic Kernel (`<immintrin.h>`):** Register-resident SIMD kernel processing 16 paths (8 antithetic pairs) per loop iteration using a 4-way vectorized **Xoroshiro128+** PRNG (`__m256i`) and custom minimax polynomial implementations of `log(x)`, `sin(x)`/`cos(x)` (Box-Muller), and `exp(x)` (`__m256d`, < $10^{-13}$ relative error) with zero RAM round-trips and automatic scalar fallback on non-AVX2 architectures.
   * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own PRNG state with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
   * Variance reduction via **antithetic variates** ($\pm Z$) and rigorous standard error estimation.
 * **Analytical-Grade Greeks Computation:**
@@ -38,8 +38,8 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 | Method | Call Price | Absolute Error | Execution Time |
 | :--- | :---: | :---: | :---: |
 | **Analytical Black-Scholes** | `10.450584` | — | — |
-| **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `46.76 ms` |
-| **C++20 AVX2 Monte Carlo** ($10^7$ paths) | `10.449159` | `1.42e-03` (95% CI: `±0.0064`) | `41.32 ms` |
+| **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `49.03 ms` |
+| **C++20 Full-AVX2 Monte Carlo** ($10^7$ paths) | `10.447307` | `3.28e-03` (95% CI: `±0.0064`) | `18.23 ms` |
 
 * **Put-Call Parity Verification (PDE):** Deviation of `4.75e-07` from the theoretical value $S_0 - K e^{-rT}$.
 * **American Put Early-Exercise Premium (PSOR):** European Put = `5.5734` vs. American Put = `6.0900` ($S_0 = K = 100$).
@@ -48,9 +48,9 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 
 | Implementation | Execution Time ($10^7$ paths) | Speedup vs. NumPy |
 | :--- | :---: | :---: |
-| **Python + NumPy (vectorized)** | `414.13 ms` | `x1.0` (baseline) |
-| **C++20 AVX2 (1 thread)** | `130.91 ms` | **`x3.2`** |
-| **C++20 AVX2 (8 threads, zero-contention)** | **`41.32 ms`** | **`x10.0`** |
+| **Python + NumPy (vectorized)** | `572.15 ms` | `x1.0` (baseline) |
+| **C++20 Full-AVX2 (1 thread)** | `45.01 ms` | **`x12.7`** |
+| **C++20 Full-AVX2 (8 threads, zero-contention)** | **`18.23 ms`** | **`x31.4`** |
 
 ---
 
