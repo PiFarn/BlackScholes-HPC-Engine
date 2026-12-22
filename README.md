@@ -7,11 +7,11 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
 ## Architecture & Technical Choices (HPC / Low-Latency)
 
 * **PDE Solver (Crank-Nicolson & Thomas Algorithm):**
-  * Semi-implicit finite-difference scheme (θ = 0.5), unconditionally stable and second-order accurate \(\mathcal{O}(\Delta t^2, \Delta S^2)\).
+  * Semi-implicit finite-difference scheme (\(\theta = 0.5\)), unconditionally stable and second-order accurate \(\mathcal{O}(\Delta t^2, \Delta S^2)\).
   * Tridiagonal linear system resolution in \(\mathcal{O}(N)\) via the Thomas algorithm (TDMA) with **zero dynamic memory allocation** inside the time-stepping loop (`std::span`, pre-allocated buffer reuse to maximize L1/L2 cache locality).
 * **Multi-Threaded Monte Carlo Engine:**
   * Native parallelization via `std::async` with zero contention (`lock-free`): each worker thread owns its own `std::mt19937_64` generator with deterministic prime seed offsets and thread-local accumulators (eliminating *false sharing*).
-  * Variance reduction via **antithetic variates** (± Z) and rigorous standard error estimation.
+  * Variance reduction via **antithetic variates** (\(\pm Z\)) and rigorous standard error estimation.
 * **C++20 / Python Interoperability (`pybind11`):**
   * Explicit release of the Python GIL (`py::gil_scoped_release`) during compute-intensive workloads.
   * **Zero-copy** transfer of pricing grids to NumPy via `py::capsule`.
@@ -22,7 +22,7 @@ High-performance derivatives pricing engine developed in **C++20** and exposed t
 
 ![Benchmarks & Convergence](assets/benchmarks_summary.png)
 
-Measurements performed over 10,000,000 paths (S₀ = 100, K = 100, r = 5%, σ = 20%, T = 1.0) compiled with `-O3 -march=native -flto`:
+Measurements performed over 10,000,000 paths (\(S_0 = 100\), \(K = 100\), \(r = 5\%\), \(\sigma = 20\%\), \(T = 1.0\)) compiled with `-O3 -march=native -flto`:
 
 ### 1. Validation & Accuracy (vs. Closed-Form Black-Scholes Formula)
 
@@ -30,13 +30,13 @@ Measurements performed over 10,000,000 paths (S₀ = 100, K = 100, r = 5%, σ = 
 | :--- | :---: | :---: | :---: |
 | **Analytical Black-Scholes** | `10.450584` | — | — |
 | **C++20 Crank-Nicolson PDE** (4000 × 1000) | `10.450555` | `2.86e-05` | `46.70 ms` |
-| **C++20 Monte Carlo** (10⁷ paths) | `10.454671` | `4.09e-03` (95% CI: `±0.0064`) | `61.45 ms` |
+| **C++20 Monte Carlo** (\(10^7\) paths) | `10.454671` | `4.09e-03` (95% CI: `±0.0064`) | `61.45 ms` |
 
 * **Put-Call Parity Verification (PDE):** Deviation of `4.75e-07` from the theoretical value \(S_0 - K e^{-rT}\).
 
 ### 2. Monte Carlo Performance: Python/NumPy vs. C++20
 
-| Implementation | Execution Time (10⁷ paths) | Speedup vs. NumPy |
+| Implementation | Execution Time (\(10^7\) paths) | Speedup vs. NumPy |
 | :--- | :---: | :---: |
 | **Python + NumPy (vectorized)** | `980.41 ms` | `x1.0` (baseline) |
 | **C++20 (1 thread)** | `293.90 ms` | **`x3.3`** |
