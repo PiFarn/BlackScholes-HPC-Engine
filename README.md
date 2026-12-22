@@ -59,6 +59,8 @@ Measurements performed over 10,000,000 paths ($S_0 = 100$, $K = 100$, $r = 5\%$,
 
 ### 3. Exotic Options & Heston Stochastic Volatility (500,000 paths × 252 steps)
 
+![Exotics & Heston Skew](assets/exotics_heston_summary.png)
+
 | Instrument / Model | Price (95% CI) | Execution Time (8T) | Speedup vs. NumPy |
 | :--- | :---: | :---: | :---: |
 | **Arithmetic Asian Call (NumPy raw MC)** | `5.79100` | `8070.83 ms` | `x1.0` (baseline) |
