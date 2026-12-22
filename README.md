@@ -1,7 +1,7 @@
 # BlackScholes-HPC-Engine
 
-[![C++20 & Python CI](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml)
-[![Python 3.10+](https://shields.io)](tests/test_all.py)
+[![C++20 & Python CI](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PiFarn/BlackScholes-HPC-Engine/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](tests/test_all.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 High-performance derivatives pricing engine developed in **C++20** and exposed to **Python 3** via **pybind11**. This project implements and benchmarks two reference numerical methods in quantitative finance: Partial Differential Equation (PDE) finite-difference solving and parallel Monte Carlo simulation.
